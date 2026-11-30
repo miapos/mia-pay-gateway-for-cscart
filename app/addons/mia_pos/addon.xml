@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <addon scheme="3.0">
     <id>mia_pos</id>
-    <version>1.0</version>
+    <version>1.0.1</version>
     <compatibility>
         <core_version>
             <min>4.1.1</min>
