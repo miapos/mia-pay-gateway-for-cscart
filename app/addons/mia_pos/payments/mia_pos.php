@@ -50,8 +50,9 @@ function processPaymentRequest($order_info, $processor_data)
             throw new Exception(__('mia_pos.error_configuration'));
         }
 
-        // A paid order gets no new payment: it would set the order back to pending
-        if ((string)$order_info['status'] === (string)$processor_data['processor_params']['completed_status_id']) {
+        // A new payment only for an order that is new or still waits for payment. A paid, shipped or
+        // cancelled order would be set back to pending.
+        if (!isOrderPayableByMia($order_info, $processor_data['processor_params'])) {
             throw new Exception(__('mia_pos.error_invalid_session'));
         }
 
@@ -202,6 +203,12 @@ function processRedirectUrl($mode, $order_id, $received_salt)
         $outcome = completeMiaOrderByPayment($order_id, $pay_id, $payment, $params['terminal_id'], $mode);
         if ($outcome === 'paid' || $outcome === 'already_paid') {
             fn_redirect(fn_url('checkout.complete?order_id=' . $order_id));
+            return;
+        }
+        if ($outcome === 'busy') {
+            // The callback is updating the order right now: not an error for the buyer.
+            logEvent("{$mode} URL: order ID {$order_id} is being updated by another request");
+            miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
             return;
         }
         logEvent("{$mode} URL: payment {$pay_id} of order ID {$order_id} not applied ({$outcome}), order not changed", 'error');
@@ -583,9 +590,10 @@ function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $
 
 /**
  * Sets the order to the failed or the pending status under the order lock, only while it waits for payment.
+ * An order already in that status is left alone, so the buyer gets no second notification.
  *
  * @param string $target 'failed' or 'pending'.
- * @return string 'done', 'not_awaiting' or 'busy' (the lock was not obtained).
+ * @return string 'done', 'unchanged', 'not_awaiting' or 'busy' (the lock was not obtained).
  */
 function setMiaOrderStatusByPayment($order_id, $target, $payment, $source)
 {
@@ -596,6 +604,11 @@ function setMiaOrderStatusByPayment($order_id, $target, $payment, $source)
         $order_info = fn_get_order_info($order_id);
         if (empty($order_info) || !isOrderAwaitingMiaPayment($order_info)) {
             return 'not_awaiting';
+        }
+        $params = $order_info['payment_method']['processor_params'];
+        $target_status = $target === 'failed' ? $params['failed_status_id'] : $params['pending_status_id'];
+        if ((string)$order_info['status'] === (string)$target_status) {
+            return 'unchanged';
         }
         if ($target === 'failed') {
             processPaymentFailure($order_id, $order_info, $payment, $source);
@@ -672,6 +685,19 @@ function isOrderPaidForMia($order_info)
         return false;
     }
     return in_array((string)$order_info['status'], array_map('strval', (array)fn_get_order_paid_statuses()), true);
+}
+
+/**
+ * A new MIA POS payment may be started for the order: it is new (incomplete) or still waits for payment.
+ * Any other status (paid, processed, shipped, cancelled and so on) is refused.
+ */
+function isOrderPayableByMia($order_info, $params)
+{
+    return in_array(
+        (string)$order_info['status'],
+        ['', 'N', (string)$params['pending_status_id'], (string)$params['failed_status_id']],
+        true
+    );
 }
 
 /** The MIA POS payment id saved when the payment for the order was created, or '' when there is none. */
@@ -815,11 +841,28 @@ function miaRespond($code, $body)
     exit($body);
 }
 
-/** Sends the buyer back to the checkout with an error message. */
-function miaRedirectToCheckout($message_key)
+/** Sends the buyer back to the checkout with a message, an error unless another severity is given. */
+function miaRedirectToCheckout($message_key, $severity = NotificationSeverity::ERROR)
 {
-    fn_set_notification(NotificationSeverity::ERROR, __('error'), __($message_key));
+    $title = $severity === NotificationSeverity::ERROR ? __('error') : __('notice');
+    fn_set_notification($severity, $title, miaText($message_key));
     fn_redirect(fn_url('checkout.checkout'));
+}
+
+/**
+ * A message of the addon. A shop that installed the addon before a message was added gets the English text
+ * instead of the bare key.
+ */
+function miaText($message_key)
+{
+    $fallback = [
+        'mia_pos.text_payment_processing' => 'Your payment is being processed. The order status will be updated shortly.',
+    ];
+    $text = __($message_key);
+    if (isset($fallback[$message_key]) && ($text === '' || $text === $message_key || $text === '_' . $message_key)) {
+        return $fallback[$message_key];
+    }
+    return $text;
 }
 
 /** A received text as it may go to the log: control characters replaced, cut to a bounded length. */

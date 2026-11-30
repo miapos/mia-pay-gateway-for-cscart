@@ -183,7 +183,11 @@ INSERT INTO ?:language_values (lang_code, name, value) VALUES
 
     ('en', 'mia_pos.error_payment_verification', 'Payment verification failed. Please contact support.'),
     ('ro', 'mia_pos.error_payment_verification', 'Verificarea plății a eșuat. Vă rugăm să contactați suportul.'),
-    ('ru', 'mia_pos.error_payment_verification', 'Проверка платежа не удалась. Пожалуйста, свяжитесь с поддержкой.');
+    ('ru', 'mia_pos.error_payment_verification', 'Проверка платежа не удалась. Пожалуйста, свяжитесь с поддержкой.'),
+
+    ('en', 'mia_pos.text_payment_processing', 'Your payment is being processed. The order status will be updated shortly.'),
+    ('ro', 'mia_pos.text_payment_processing', 'Plata dvs. este în curs de procesare. Statusul comenzii va fi actualizat în curând.'),
+    ('ru', 'mia_pos.text_payment_processing', 'Ваш платёж обрабатывается. Статус заказа скоро обновится.');
 
 
 CREATE TABLE IF NOT EXISTS ?:mia_pos_payments (
