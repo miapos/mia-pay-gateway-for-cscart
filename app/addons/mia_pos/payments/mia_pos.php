@@ -19,6 +19,9 @@ defined('MIA_POS_PUBLIC_KEY_TTL') || define('MIA_POS_PUBLIC_KEY_TTL', 86400);
 // A cached key younger than this is not fetched again when a signature does not match it, so forged
 // callbacks cannot make the shop call the API on every request.
 defined('MIA_POS_PUBLIC_KEY_MIN_AGE') || define('MIA_POS_PUBLIC_KEY_MIN_AGE', 300);
+// Seconds after a failed key fetch before the key is fetched again, so a flood of callbacks while the key
+// is not cached does not turn into a flood of API calls.
+defined('MIA_POS_PUBLIC_KEY_RETRY_SECONDS') || define('MIA_POS_PUBLIC_KEY_RETRY_SECONDS', 60);
 
 if (defined('PAYMENT_NOTIFICATION')) {
     $order_id = !empty($_REQUEST['orderId']) ? (int)$_REQUEST['orderId'] : 0;
@@ -746,9 +749,10 @@ function miaOrderLockName($order_id)
 /**
  * Verifies the callback signature with the MIA POS public key kept in the shop's storage. The key is fetched
  * when there is none or it is older than MIA_POS_PUBLIC_KEY_TTL, and once more when the signature does not
- * match a key older than MIA_POS_PUBLIC_KEY_MIN_AGE (MIA POS may have changed the key).
+ * match a key older than MIA_POS_PUBLIC_KEY_MIN_AGE (MIA POS may have changed the key). After a failed fetch,
+ * the key is not fetched again for MIA_POS_PUBLIC_KEY_RETRY_SECONDS.
  *
- * @throws Exception When the key cannot be fetched or parsed.
+ * @throws Exception When the key cannot be fetched or parsed, or a fetch failed a moment ago.
  */
 function miaVerifySignature($sdk, $base_url, $result_str, $signature)
 {
@@ -771,9 +775,18 @@ function miaVerifySignature($sdk, $base_url, $result_str, $signature)
         }
     }
 
-    $public_key = $sdk->getPublicKey();
-    // Throws when the key cannot be parsed, so a broken key is never kept.
-    $verified = $sdk->verifySignatureWithKey($result_str, $signature, $public_key);
+    $failed_key = $storage_key . '_failed_at';
+    if ($now - (int)fn_get_storage_data($failed_key) < MIA_POS_PUBLIC_KEY_RETRY_SECONDS) {
+        throw new Exception('the MIA POS public key could not be fetched a moment ago, not fetched again yet');
+    }
+    try {
+        $public_key = $sdk->getPublicKey();
+        // Throws when the key cannot be parsed, so a broken key is never kept.
+        $verified = $sdk->verifySignatureWithKey($result_str, $signature, $public_key);
+    } catch (Exception $e) {
+        fn_set_storage_data($failed_key, (string)$now);
+        throw $e;
+    }
     fn_set_storage_data($storage_key, json_encode(['key' => $public_key, 'fetched_at' => $now]));
     return $verified;
 }
