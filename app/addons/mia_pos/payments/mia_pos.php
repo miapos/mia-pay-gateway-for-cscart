@@ -791,8 +791,9 @@ function miaVerifySignature($sdk, $base_url, $result_str, $signature)
 /**
  * A successful payment that MIA POS confirmed but that was not applied to the order: a note for the staff on
  * the order (not shown to the buyer, added once) and a warning that is logged whatever the log settings,
- * once with the note. The note is added under the order lock with the order read again, so parallel
- * callbacks add it once and a payment another request has applied in the meantime gets no note.
+ * once with the note. The note is added under the order lock, so parallel callbacks add it once. It is
+ * added even if the order has become paid meanwhile: the stored payment id cannot tell whether this payment
+ * paid it, and a note too many is safer than a double payment nobody sees.
  *
  * @return bool False when the order lock was not obtained: the note is not added yet, MIA POS should retry.
  */
@@ -809,15 +810,7 @@ function miaRecordUnappliedPayment($order_id, $pay_id, $reason)
         error_log($line);
         return false;
     }
-    $added = false;
     try {
-        $order_info = fn_get_order_info($order_id);
-        if (!empty($order_info) && isOrderPaidForMia($order_info)
-            && strtolower(getStoredMiaPaymentId($order_id)) === strtolower((string)$pay_id)
-        ) {
-            // Paid by this very payment since the caller released the lock: nothing to check.
-            return true;
-        }
         $details = (string)db_get_field('SELECT details FROM ?:orders WHERE order_id = ?i', $order_id);
         if (strpos($details, $note) === false) {
             db_query(
@@ -825,14 +818,11 @@ function miaRecordUnappliedPayment($order_id, $pay_id, $reason)
                 ltrim($details . "\n" . date('Y-m-d H:i:s') . ' ' . $note),
                 $order_id
             );
-            $added = true;
+            logEvent("$note, order ID $order_id", 'warning');
+            error_log("$note, order ID $order_id");
         }
     } finally {
         miaUnlockOrder($order_id);
-    }
-    if ($added) {
-        logEvent("$note, order ID $order_id", 'warning');
-        error_log("$note, order ID $order_id");
     }
     return true;
 }
