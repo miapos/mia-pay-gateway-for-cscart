@@ -103,7 +103,7 @@ function processPaymentRequest($order_info, $processor_data)
 
             $response = $sdk->createPayment($payment_data);
         } catch (Exception $e) {
-            logEvent("[MIA POS] Payment for order ID $order_id could not be created: " . miaLogText($e->getMessage()), 'error');
+            miaLogError("[MIA POS] Payment for order ID $order_id could not be created: " . miaLogText($e->getMessage()));
             throw new Exception(__('mia_pos.error_invalid_response'));
         }
 
@@ -309,7 +309,8 @@ function processCallback($raw_post)
             $result_str = formSignStringByResult($result);
         } catch (InvalidArgumentException $e) {
             // The message names fields of the request: not logged before the signature is verified.
-            miaRefuseCallback('result fields missing, not signed by MIA POS or not signable');
+            // Logged whatever the log settings: a field MIA POS starts sending makes every callback fail here.
+            miaRefuseCallback('result fields missing, not signed by MIA POS or not signable', true);
         }
         if (!is_string($callback_data['signature']) || $callback_data['signature'] === '') {
             miaRefuseCallback('signature missing or not a string');
@@ -331,23 +332,20 @@ function processCallback($raw_post)
 
         $order_info = fn_get_order_info($order_id);
         if (!$order_info) {
-            logEvent("MIA POS callback order not found for ID: $order_id", 'error');
+            miaLogError("MIA POS callback refused: order ID $order_id not found, payment ID $pay_id");
             http_response_code(404);
             exit('Order not found');
         }
 
+        $result_status = (string)$result['status'];
         if (!isset($methods[(int)$order_info['payment_id']])) {
-            logEvent("MIA POS callback refused: order ID $order_id is not paid with MIA POS on terminal {$result['terminalId']}", 'error');
-            http_response_code(400);
-            exit('Payment does not belong to this order');
+            miaRefuseSignedCallback($order_id, $pay_id, $result_status, 'order is not paid with MIA POS', 400, 'Payment does not belong to this order');
         }
         $terminal_id = (string)$methods[(int)$order_info['payment_id']]['terminal_id'];
 
         $stored_pay_id = getStoredMiaPaymentId($order_id);
         if ($stored_pay_id === '') {
-            logEvent("MIA POS callback refused: order ID $order_id has no MIA POS payment", 'error');
-            http_response_code(400);
-            exit('Order has no MIA POS payment');
+            miaRefuseSignedCallback($order_id, $pay_id, $result_status, 'order has no MIA POS payment', 400, 'Order has no MIA POS payment');
         }
 
         // A callback for another payment than the one saved for the order: the buyer may have started
@@ -357,7 +355,6 @@ function processCallback($raw_post)
         }
 
         $current_order_status = $order_info['status'];
-        $result_status = (string)$result['status'];
 
         if (!isOrderAwaitingMiaPayment($order_info)) {
             // A successful payment for an order that is closed (cancelled, for example) and not paid: once the
@@ -389,7 +386,7 @@ function processCallback($raw_post)
                 break;
 
             default:
-                logEvent("MIA POS callback unknown payment status received for order ID: $order_id, status: $result_status");
+                miaLogError("MIA POS callback refused: unknown payment status for order ID $order_id, payment ID $pay_id, status " . miaLogText($result_status));
                 http_response_code(400);
                 exit('Unknown payment status');
         }
@@ -448,7 +445,7 @@ function processPaymentSuccess($order_id, $order_info, $payment, $source)
  *  - the API shows another order or terminal, or a payment that is not SUCCESS: 200, nothing changes;
  *  - SUCCESS for the order's total in MDL, order still waiting: the payment pays the order (the buyer paid
  *    the earlier QR) and becomes the order's payment; order paid by another payment or closed already: a
- *    staff note on the order and a warning in the log for the merchant to check, 200 (503 while another
+ *    staff note on the order and an error in the log for the merchant to check, 200 (503 while another
  *    request holds the order); order paid by this payment (a repeated callback): 200. Amount or currency
  *    differ: the same note, 200, order unchanged.
  * The API not answering is 503, so MIA POS retries later; an order that could not be updated is 500.
@@ -472,7 +469,7 @@ function handleOtherMiaPayment($sdk, $order_id, $pay_id, $callback_status, $stor
     }
 
     if (!miaPaymentIsOfOrder($payment, $pay_id, $order_id, $terminal_id)) {
-        logEvent("MIA POS callback refused: payment $pay_id is not a payment of this shop for order ID $order_id, order not changed. API answer: " . miaLogText(json_encode($payment)), 'error');
+        miaLogError("MIA POS callback refused: payment $pay_id is not a payment of this shop for order ID $order_id, order not changed. API answer: " . miaLogText(json_encode($payment)));
         miaRespond(200, 'OK');
     }
 
@@ -512,7 +509,7 @@ function confirmAndCompleteMiaPayment($sdk, $order_id, $pay_id, $terminal_id)
         miaRespond(503, 'Payment not confirmed yet, retry later');
     }
     if ($status !== 'SUCCESS') {
-        logEvent("MIA POS callback: MIA POS shows payment $pay_id of order ID $order_id as $status, order not changed", 'error');
+        miaLogError("MIA POS callback refused: MIA POS shows payment $pay_id of order ID $order_id as $status, order not changed");
         miaRespond(200, 'OK');
     }
 
@@ -539,7 +536,7 @@ function respondToMiaCompletion($outcome, $order_id, $pay_id, $payment)
             miaRespondAfterNote(miaRecordUnappliedPayment($order_id, $pay_id, 'order does not wait for payment'));
             break;
         case 'mismatch':
-            logEvent("MIA POS callback: payment $pay_id is not confirmed by MIA POS as a successful payment of order ID $order_id (terminal, order, amount or currency differ), order not changed. API answer: " . miaLogText(json_encode($payment)), 'error');
+            miaLogError("MIA POS callback: payment $pay_id is not confirmed by MIA POS as a successful payment of order ID $order_id (terminal, order, amount or currency differ), order not changed. API answer: " . miaLogText(json_encode($payment)));
             if (miaPaymentStatus($payment) === 'SUCCESS') {
                 miaRespondAfterNote(miaRecordUnappliedPayment($order_id, $pay_id, 'terminal, order, amount or currency differ'));
             }
@@ -550,7 +547,7 @@ function respondToMiaCompletion($outcome, $order_id, $pay_id, $payment)
             miaRespond(503, 'Order is busy, retry later');
             break;
         default:
-            logEvent("MIA POS callback: order ID $order_id could not be completed by payment $pay_id, MIA POS will retry", 'error');
+            miaLogError("MIA POS callback: order ID $order_id could not be completed by payment $pay_id, MIA POS will retry");
             miaRespond(500, 'Order could not be updated');
     }
 }
@@ -812,7 +809,7 @@ function miaVerifySignature($sdk, $base_url, $result_str, $signature)
 
 /**
  * A successful payment that MIA POS confirmed but that was not applied to the order: a note for the staff on
- * the order (not shown to the buyer, added once) and a warning that is logged whatever the log settings,
+ * the order (not shown to the buyer, added once) and an error that is logged whatever the log settings,
  * once with the note. The note is added under the order lock, so parallel callbacks add it once. It is
  * added even if the order has become paid meanwhile: the stored payment id cannot tell whether this payment
  * paid it, and a note too many is safer than a double payment nobody sees.
@@ -827,9 +824,7 @@ function miaRecordUnappliedPayment($order_id, $pay_id, $reason)
         $reason
     );
     if (!miaLockOrder($order_id)) {
-        $line = "$note, order ID $order_id (order busy, note not added yet, MIA POS will retry)";
-        logEvent($line, 'warning');
-        error_log($line);
+        miaLogError("$note, order ID $order_id (order busy, note not added yet, MIA POS will retry)");
         return false;
     }
     try {
@@ -840,8 +835,7 @@ function miaRecordUnappliedPayment($order_id, $pay_id, $reason)
                 ltrim($details . "\n" . date('Y-m-d H:i:s') . ' ' . $note),
                 $order_id
             );
-            logEvent("$note, order ID $order_id", 'warning');
-            error_log("$note, order ID $order_id");
+            miaLogError("$note, order ID $order_id");
         }
     } finally {
         miaUnlockOrder($order_id);
@@ -868,10 +862,35 @@ function miaRespondAfterNote($recorded)
  * Refuses a callback before its signature is verified. Every such refusal gets the same answer, so a caller
  * cannot tell which terminal codes belong to the shop; the reason goes to the log only. Ends the request.
  */
-function miaRefuseCallback($reason)
+function miaRefuseCallback($reason, $always_log = false)
 {
-    logEvent('MIA POS callback refused: ' . $reason, 'error');
+    if ($always_log) {
+        miaLogError('MIA POS callback refused: ' . $reason);
+    } else {
+        logEvent('MIA POS callback refused: ' . $reason, 'error');
+    }
     miaRespond(400, 'Invalid callback');
+}
+
+/**
+ * Refuses a callback whose signature is valid, logged whatever the log settings. For a successful payment, the
+ * staff also get a note on the order (503 while another request holds the order, so MIA POS retries). Ends
+ * the request.
+ */
+function miaRefuseSignedCallback($order_id, $pay_id, $status, $reason, $code, $body)
+{
+    miaLogError("MIA POS callback refused: $reason, order ID $order_id, payment ID $pay_id, status " . miaLogText($status));
+    if ($status === 'SUCCESS' && !miaRecordUnappliedPayment($order_id, $pay_id, $reason)) {
+        miaRespond(503, 'Order is busy, retry later');
+    }
+    miaRespond($code, $body);
+}
+
+/** Logs an error whatever the shop's log settings: in the CS-Cart log and in the PHP error log. */
+function miaLogError($line)
+{
+    logEvent($line, 'error');
+    error_log($line);
 }
 
 /** Ends the request with the HTTP code and body. */
