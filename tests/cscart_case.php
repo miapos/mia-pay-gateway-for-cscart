@@ -43,7 +43,10 @@ $GLOBALS['H'] = array(
     'params_unreadable' => !empty($state['params_unreadable']),
     'method_loads' => 0,
     'db_error' => isset($state['db_error']) ? $state['db_error'] : null,
-    'log_fails' => !empty($state['log_fails']),
+    // Log entries written before the log fails (null: it does not fail).
+    'log_fails' => !isset($state['log_fails']) || $state['log_fails'] === false ? null : ($state['log_fails'] === true ? 0 : (int)$state['log_fails']),
+    'log_writes' => 0,
+    'outage' => false,
     'restore_fails' => !empty($state['restore_fails']),
     'marker_writes' => 0,
     'key_down' => !empty($state['key_down']),
@@ -106,8 +109,21 @@ function h_method_params($payment_id)
     return array('other' => 'x');
 }
 
+/**
+ * Scenarios db_error down and persistent: once the outage has begun, every database call fails; GET_LOCK and
+ * RELEASE_LOCK ($isLock) only when the connection is lost (down).
+ */
+function h_outage($isLock = false)
+{
+    $H = $GLOBALS['H'];
+    if ($H['outage'] && (!$isLock || $H['db_error'] === 'down')) {
+        throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', 'HARNESS_SQL_DETAIL MySQL server has gone away', 2006, true));
+    }
+}
+
 function fn_get_order_info($order_id)
 {
+    h_outage();
     if ((int)$order_id !== 5) {
         return false;
     }
@@ -123,6 +139,7 @@ function fn_get_order_info($order_id)
 
 function fn_get_payment_method_data($payment_id)
 {
+    h_outage();
     $GLOBALS['H']['method_loads']++;
     return array('processor_params' => h_method_params($payment_id));
 }
@@ -130,6 +147,7 @@ function fn_get_payment_method_data($payment_id)
 /** The MIA POS payment methods with their stored (serialized) settings, as the payments table holds them. */
 function db_get_array($sql)
 {
+    h_outage();
     if (strpos($sql, 'payment_processors') === false) {
         return array();
     }
@@ -147,12 +165,17 @@ function db_get_array($sql)
  */
 function fn_update_order_payment_info($order_id, $data)
 {
+    h_outage();
     if ($GLOBALS['H']['db_error'] === 'exception') {
         $GLOBALS['H']['db_error'] = null;
-        throw new \Tygh\Exceptions\DatabaseException("HARNESS_SQL_DETAIL Lock wait timeout exceeded <b>(1205)</b><p>UPDATE hx_order_data SET data = 'x' WHERE order_id = 5 AND type = 'P'</p>");
+        throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', 'HARNESS_SQL_DETAIL Lock wait timeout exceeded', 1205));
+    }
+    if ($GLOBALS['H']['db_error'] === 'plain') {
+        $GLOBALS['H']['db_error'] = null;
+        throw new Exception(h_db_error_text('plain', 'HARNESS_SQL_DETAIL Lock wait timeout exceeded', 1205));
     }
     if ($GLOBALS['H']['restore_fails'] && ++$GLOBALS['H']['marker_writes'] === 2) {
-        throw new \Tygh\Exceptions\DatabaseException("HARNESS_RESTORE_DETAIL MySQL server has gone away <b>(2006)</b><p>UPDATE hx_order_data SET data = 'y' WHERE order_id = 5 AND type = 'P'</p>");
+        throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', 'HARNESS_RESTORE_DETAIL MySQL server has gone away', 2006));
     }
     if ((int)$order_id === 5 && array_key_exists('transaction_id', $data)) {
         $GLOBALS['H']['marker'] = (string)$data['transaction_id'];
@@ -162,6 +185,7 @@ function fn_update_order_payment_info($order_id, $data)
 
 function db_get_fields($sql)
 {
+    h_outage();
     // Payment methods with the mia_pos.php processor: 7, and 8 when the scenario has a second one (method 9
     // is another processor).
     if (strpos($sql, 'payment_processors') === false) {
@@ -173,6 +197,7 @@ function db_get_fields($sql)
 function db_get_field($sql)
 {
     $args = func_get_args();
+    h_outage(strpos($sql, 'GET_LOCK') !== false || strpos($sql, 'RELEASE_LOCK') !== false);
     if (strpos($sql, 'GET_LOCK') !== false || strpos($sql, 'RELEASE_LOCK') !== false) {
         $GLOBALS['H']['lock_names'][] = $args[1];
     }
@@ -203,9 +228,10 @@ function db_get_field($sql)
 
 function db_get_row($sql, $order_id)
 {
+    h_outage();
     if ($GLOBALS['H']['db_error'] === 'token_read') {
         $GLOBALS['H']['db_error'] = null;
-        throw new \Tygh\Exceptions\DatabaseException("HARNESS_SQL_DETAIL Too many connections <b>(1040)</b><p>SELECT payment_id, salt FROM hx_mia_pos_payments WHERE order_id = 5</p>");
+        throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', 'HARNESS_SQL_DETAIL Too many connections', 1040));
     }
     $p = $GLOBALS['H']['payments'];
     if ((int)$order_id !== 5 || !$p) {
@@ -216,6 +242,7 @@ function db_get_row($sql, $order_id)
 
 function fn_change_order_status($order_id, $status_to, $status_from = '', $force = array())
 {
+    h_outage();
     if ($GLOBALS['H']['db_error'] === 'error') {
         // A PHP error before the status is changed (an add-on's hook, for one); its text holds server details.
         $GLOBALS['H']['db_error'] = null;
@@ -242,6 +269,7 @@ function fn_change_order_status($order_id, $status_to, $status_from = '', $force
 
 function db_query($sql)
 {
+    h_outage();
     $args = func_get_args();
     // Earlier versions replaced the order's payment id with the paying one.
     if (strpos($sql, 'UPDATE ?:mia_pos_payments SET payment_id') === 0 && (int)$args[2] === 5) {
@@ -254,24 +282,42 @@ function db_query($sql)
 
 function fn_get_storage_data($key)
 {
+    h_outage();
     return isset($GLOBALS['H']['storage'][$key]) ? $GLOBALS['H']['storage'][$key] : '';
 }
 
 function fn_set_storage_data($key, $data = '')
 {
+    h_outage();
     $GLOBALS['H']['storage'][$key] = $data;
 }
 
-/** The CS-Cart database connection of the payment start: the payment saved for the order. */
+/**
+ * The CS-Cart database connection of the payment start: the payment saved for the order. Scenarios db_error
+ * down and persistent: the outage begins here (with the connection, MySQL drops the named locks).
+ */
 class H_CsDb
 {
     public function query($sql)
     {
         $args = func_get_args();
-        if ($GLOBALS['H']['db_error'] === 'exception') {
-            // As CS-Cart's database connection throws it: the error text, its code and the SQL query.
-            $GLOBALS['H']['db_error'] = null;
-            throw new \Tygh\Exceptions\DatabaseException("HARNESS_SQL_DETAIL Duplicate entry '5' for key 'order_payment' <b>(1062)</b><p>INSERT INTO hx_mia_pos_payments (order_id, payment_id, salt) VALUES (5, 'x', 'y')</p>");
+        h_outage();
+        $H = &$GLOBALS['H'];
+        if ($H['db_error'] === 'down' || $H['db_error'] === 'persistent') {
+            $H['outage'] = true;
+            if ($H['db_error'] === 'down') {
+                $H['held'] = 0;
+            }
+            h_outage();
+        }
+        if ($H['db_error'] === 'exception') {
+            // As CS-Cart's database connection throws it: the error text, its code and the SQL statement.
+            $H['db_error'] = null;
+            throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', "HARNESS_SQL_DETAIL Duplicate entry '5' for key 'order_payment'", 1062));
+        }
+        if ($H['db_error'] === 'plain') {
+            $H['db_error'] = null;
+            throw new Exception(h_db_error_text('plain', "HARNESS_SQL_DETAIL Duplicate entry '5' for key 'order_payment'", 1062));
         }
         if (strpos($sql, 'INSERT INTO ?:mia_pos_payments') !== false && (int)$args[1] === 5) {
             $GLOBALS['H']['payments'][] = $args[2];
@@ -284,27 +330,31 @@ function fn_get_notification_rules($a) { return array(); }
 // [carts, search parameters], as CS-Cart returns them; the buyers whose cart is read are recorded.
 function fn_get_carts($p)
 {
+    h_outage();
     $GLOBALS['H']['cart_users'][] = isset($p['user_id']) ? $p['user_id'] : null;
     return array(array(array('user_id' => isset($p['user_id']) ? $p['user_id'] : 2)), array());
 }
-function fn_update_order($cart, $order_id) { $GLOBALS['H']['rebuilds']++; }
+function fn_update_order($cart, $order_id) { h_outage(); $GLOBALS['H']['rebuilds']++; }
 function fn_get_cart_products($u, $p) { return array(); }
 function fn_extract_cart_content(&$cart, $u) {}
 function fn_clear_cart(&$cart) {}
 function fn_save_cart_content(&$cart, $u) {}
-// Scenario 'log_fails': the database log fails for the entries logged as errors (the ones the catch blocks
-// write), as the database connection throws.
+// Scenario 'log_fails': the database log fails for every entry (or every entry after the first ones), as the
+// database connection throws.
 function fn_log_event($t, $a, $d)
 {
-    if ($GLOBALS['H']['log_fails'] && $d['response'] === 'error') {
-        throw new \Tygh\Exceptions\DatabaseException("HARNESS_LOG_DETAIL Table 'hx_logs' is full <b>(1114)</b><p>INSERT INTO hx_logs (type, action) VALUES ('requests', 'http')</p>");
+    h_outage();
+    $H = &$GLOBALS['H'];
+    if ($H['log_fails'] !== null && ++$H['log_writes'] > $H['log_fails']) {
+        throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', "HARNESS_LOG_DETAIL Table 'hx_logs' is full", 1114));
     }
-    $GLOBALS['H']['log'][] = $d['data'];
+    $H['log'][] = $d['data'];
 }
 // Statuses that take the goods from stock, as CS-Cart counts paid ones: the pending status 'O' is one of them.
 function fn_get_order_paid_statuses() { return array('O', 'P', 'C', 'B', 'A'); }
 // An installed language value comes back marked; a value the shop does not have comes back as CS-Cart shows it.
-function __($k, $p = array()) { if ($p) { $GLOBALS['H']['lang_params'][] = $p; } return !empty($GLOBALS['H_LANG_MISSING']) && strpos($k, 'mia_pos.') === 0 ? '_' . $k : 'L:' . $k; }
+// CS-Cart reads the values from the database.
+function __($k, $p = array()) { h_outage(); if ($p) { $GLOBALS['H']['lang_params'][] = $p; } return !empty($GLOBALS['H_LANG_MISSING']) && strpos($k, 'mia_pos.') === 0 ? '_' . $k : 'L:' . $k; }
 function fn_set_notification($type, $title, $message) { $GLOBALS['H']['notify'][] = $message; $GLOBALS['H']['notify_types'][] = $type; }
 function fn_redirect($u) { $GLOBALS['H']['redirect'] = $u; }
 function fn_url($u, $a = '') { return $u; }
