@@ -112,7 +112,7 @@ function processPaymentRequest($order_info, $processor_data)
 
             $response = $sdk->createPayment($payment_data);
         } catch (Exception $e) {
-            miaLogError("[MIA POS] Payment for order ID $order_id could not be created: " . miaLogText($e->getMessage()));
+            miaLogError("[MIA POS] Payment for order ID $order_id could not be created: " . miaLogText(miaStripStatement($e->getMessage())));
             throw miaBuyerError(__('mia_pos.error_invalid_response'));
         }
 
@@ -161,13 +161,14 @@ function processPaymentRequest($order_info, $processor_data)
         exit;
     } catch (Throwable $e) {
         // The buyer gets only texts of the add-on. Any other error (of the database, whose text holds the SQL
-        // query, or a PHP error) goes to the log only, and a log that fails too does not stop the answer.
+        // statement, or a PHP error) goes to the log only, without the statement, and a log that fails too does
+        // not stop the answer.
         $order_id = is_array($order_info) && isset($order_info['order_id']) ? (int)$order_info['order_id'] : 0;
         if ($e instanceof Exception && $e->getCode() === MIA_POS_BUYER_ERROR) {
-            miaLogSafely('[MIA POS] Payment error: ' . $e->getMessage() . ', orderId: ' . $order_id, false);
+            miaLogSafely('[MIA POS] Payment error: ' . miaStripStatement($e->getMessage()) . ', orderId: ' . $order_id, false);
             $error_message = $e->getMessage();
         } else {
-            miaLogSafely("[MIA POS] Payment for order ID $order_id could not be started: " . miaLogText($e->getMessage()));
+            miaLogSafely("[MIA POS] Payment for order ID $order_id could not be started: " . miaLogText(miaStripStatement($e->getMessage())));
             $error_message = miaText('mia_pos.error_payment_start');
         }
 
@@ -202,7 +203,7 @@ function processRedirectUrl($mode, $order_id, $received_salt)
             : [];
     } catch (Throwable $e) {
         // The token cannot be checked: nothing about the order is read, the buyer gets the neutral page.
-        miaLogSafely("{$mode} URL: the token for order ID {$order_id} could not be checked: " . miaLogText($e->getMessage()));
+        miaLogSafely("{$mode} URL: the token for order ID {$order_id} could not be checked: " . miaLogText(miaStripStatement($e->getMessage())));
         $payment_data = [];
     }
     if (!is_string($received_salt) || $received_salt === ''
@@ -255,7 +256,7 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
         $sdk = MiaPosSdk::getInstance($params['base_url'], $params['merchant_id'], $params['secret_key']);
         $payment = $sdk->getPaymentStatus($pay_id);
     } catch (Exception $e) {
-        logEvent("{$mode} URL: status of payment {$pay_id} for order ID {$order_id} could not be checked, order not changed: " . miaLogText($e->getMessage()));
+        logEvent("{$mode} URL: status of payment {$pay_id} for order ID {$order_id} could not be checked, order not changed: " . miaLogText(miaStripStatement($e->getMessage())));
         miaRedirectToCheckout('mia_pos.error_payment_verification');
         return;
     }
@@ -313,7 +314,7 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
  */
 function miaReturnFailed($mode, $order_id, $e)
 {
-    miaLogSafely("{$mode} URL: the return for order ID {$order_id} failed, order left to the callback: " . miaLogText($e->getMessage()));
+    miaLogSafely("{$mode} URL: the return for order ID {$order_id} failed, order left to the callback: " . miaLogText(miaStripStatement($e->getMessage())));
     $state = '';
     try {
         $order_info = fn_get_order_info($order_id);
@@ -323,7 +324,7 @@ function miaReturnFailed($mode, $order_id, $e)
             $state = 'awaiting';
         }
     } catch (Throwable $read_error) {
-        miaLogSafely("{$mode} URL: order ID {$order_id} could not be read again: " . miaLogText($read_error->getMessage()));
+        miaLogSafely("{$mode} URL: order ID {$order_id} could not be read again: " . miaLogText(miaStripStatement($read_error->getMessage())));
     }
     if ($state === 'paid') {
         fn_redirect(fn_url('checkout.complete?order_id=' . $order_id));
@@ -390,7 +391,7 @@ function processCallback($raw_post)
         try {
             $is_signature_valid = miaVerifySignature($sdk, $processor_params['base_url'], $result_str, $callback_data['signature']);
         } catch (Exception $e) {
-            miaLogUnverified('MIA POS callback: the signature could not be checked, MIA POS will retry: ' . miaLogText($e->getMessage()), true);
+            miaLogUnverified('MIA POS callback: the signature could not be checked, MIA POS will retry: ' . miaLogText(miaStripStatement($e->getMessage())), true);
             http_response_code(503);
             exit('Signature check failed, retry later');
         }
@@ -478,7 +479,7 @@ function processCallback($raw_post)
         // Also when an error stops the request after the order was marked paid (a mail that cannot be sent,
         // for one): the operator must see it whatever the log settings. A log that fails too does not stop
         // the answer: MIA POS retries a 500.
-        miaLogSafely("MIA POS callback processing error, MIA POS will retry: " . miaLogText($e->getMessage()));
+        miaLogSafely("MIA POS callback processing error, MIA POS will retry: " . miaLogText(miaStripStatement($e->getMessage())));
         http_response_code(500);
         exit('Internal server error');
     }
@@ -550,7 +551,7 @@ function handleOtherMiaPayment($sdk, $order_id, $pay_id, $callback_status, $stor
     try {
         $payment = $sdk->getPaymentStatus($pay_id);
     } catch (Exception $e) {
-        logEvent("MIA POS callback: payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText($e->getMessage()), 'error');
+        logEvent("MIA POS callback: payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText(miaStripStatement($e->getMessage())), 'error');
         miaRespond(503, 'Payment status check failed, retry later');
     }
 
@@ -591,7 +592,7 @@ function confirmAndCompleteMiaPayment($sdk, $order_id, $pay_id, $terminal_id)
     try {
         $payment = $sdk->getPaymentStatus($pay_id);
     } catch (Exception $e) {
-        logEvent("MIA POS callback: status of payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText($e->getMessage()), 'error');
+        logEvent("MIA POS callback: status of payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText(miaStripStatement($e->getMessage())), 'error');
         miaRespond(503, 'Payment status check failed, retry later');
     }
 
@@ -718,7 +719,7 @@ function miaRestorePayingPaymentId($order_id, $paid_by, $error = null)
         if ($error === null) {
             throw $restore_error;
         }
-        miaLogSafely("MIA POS: the previous paying payment of order ID $order_id could not be put back: " . miaLogText($restore_error->getMessage()));
+        miaLogSafely("MIA POS: the previous paying payment of order ID $order_id could not be put back: " . miaLogText(miaStripStatement($restore_error->getMessage())));
     }
 }
 
@@ -1056,10 +1057,11 @@ function miaRefuseSignedCallback($order_id, $pay_id, $status, $reason, $code, $b
  * Logs an error whatever the shop's log settings: in the PHP error log and in the CS-Cart log, in this order,
  * so the line is kept when the database log fails too. The line can hold values from a callback (a payment
  * id, a status): in the PHP error log, one line per entry, control characters are replaced, so a value cannot
- * start a forged entry.
+ * start a forged entry. The SQL statement of a database error is left out (miaStripStatement()).
  */
 function miaLogError($line)
 {
+    $line = miaStripStatement($line);
     error_log(miaLogText($line));
     logEvent($line, 'error');
 }
@@ -1067,10 +1069,11 @@ function miaLogError($line)
 /**
  * Logs a line in a catch block that must still answer: as an error (miaLogError()) or as an event (logEvent()).
  * When the log fails as well (the database log fails with the database), the failure goes to the PHP error
- * log and does not escape.
+ * log and does not escape. The SQL statement of a database error is left out of both (miaStripStatement()).
  */
 function miaLogSafely($line, $as_error = true)
 {
+    $line = miaStripStatement($line);
     try {
         if ($as_error) {
             miaLogError($line);
@@ -1078,7 +1081,7 @@ function miaLogSafely($line, $as_error = true)
             logEvent($line);
         }
     } catch (Throwable $e) {
-        error_log(miaLogText('MIA POS: a log entry could not be written: ' . $e->getMessage()));
+        error_log(miaLogText('MIA POS: a log entry could not be written: ' . miaStripStatement($e->getMessage())));
     }
 }
 
@@ -1120,6 +1123,27 @@ function miaLogText($text)
 {
     $text = preg_replace('/[\x00-\x1F\x7F]+/', ' ', (string)$text);
     return strlen($text) > MIA_POS_LOG_MAX_LENGTH ? substr($text, 0, MIA_POS_LOG_MAX_LENGTH) . '...' : $text;
+}
+
+/**
+ * A text as it may go to the log without an SQL statement, which can hold the buyer's data and the return
+ * token. CS-Cart's database errors carry the statement after "<p>"; the text is cut there, and then at its
+ * first SQL keyword, for errors in another form and for the part of a syntax error that quotes the statement.
+ */
+function miaStripStatement($text)
+{
+    $text = (string)$text;
+    $cut = false;
+    $pos = stripos($text, '<p>');
+    if ($pos !== false) {
+        $text = substr($text, 0, $pos);
+        $cut = true;
+    }
+    if (preg_match('/\b(?:INSERT|UPDATE|SELECT|DELETE|REPLACE)\b/i', $text, $match, PREG_OFFSET_CAPTURE)) {
+        $text = substr($text, 0, $match[0][1]);
+        $cut = true;
+    }
+    return $cut ? rtrim(strip_tags($text)) . ' (SQL statement not logged)' : $text;
 }
 
 function processPaymentFailure($order_id, $order_info, $payment, $source)
