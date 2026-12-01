@@ -31,8 +31,8 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 6. Configure the required settings in the **Configure** tab and save.
 
 ## Updating from version 1.0
-1. Copy the files of the new archive over the installed ones, keeping their paths. Do **not** uninstall and reinstall the add-on: uninstalling drops the `mia_pos_payments` table, clears the settings of the MIA POS payment methods and disables them, so the orders in progress lose their MIA POS payment and can no longer be paid by it.
-2. Version 1.0.1 adds the language variable `mia_pos.text_payment_processing`. Copying the files does not add it: until you add it in **Administration** > **Languages** > **Translations**, the message shows in English in every language. The EN, RO and RU texts are in `app/addons/mia_pos/database/data.sql`.
+1. Copy only the `app/` and `design/` folders of the new archive over the installed ones, keeping their paths. Do not copy the README files or the `var/` folder of the archive into the shop's web root: the README files would be readable by anyone, and the add-on uses the `var/langs` files only at installation. Do **not** uninstall and reinstall the add-on: uninstalling drops the `mia_pos_payments` table, clears the settings of the MIA POS payment methods and disables them, so the orders in progress lose their MIA POS payment and can no longer be paid by it.
+2. Version 1.0.1 adds the language variables `mia_pos.text_payment_processing` and `mia_pos.error_order_busy`. Copying the files does not add them: until you add them in **Administration** > **Languages** > **Translations**, the messages show in English in every language. The EN, RO and RU texts are in `app/addons/mia_pos/database/data.sql`.
 
 ## Settings
 1. **Merchant ID**: Your unique MIA POS merchant identifier.
@@ -45,6 +45,9 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
     - **Failed Payment**: Status when the payment fails.
 6. **Language**: Choose the preferred language for the payment page (RO, RU, EN).
 7. **Direct Redirect** *(optional)*: When enabled and Payment Type is QR, mobile users are automatically redirected to the banking app when the checkout page opens, without needing to tap a button manually. The page continues polling payment status in the background and redirects to the success/fail URL upon completion.
+
+## Debug log
+Callbacks refused before the signature check can come from anyone, so they are written to the shop's event log only when `MIA_POS_DEBUG` is on. To see them while you set up the add-on, add `define('MIA_POS_DEBUG', true);` to `config.local.php`, and remove it when you are done. Callbacks with a valid signature are logged in the event log whatever this setting; refusals of them, payments that cannot be applied and a signature check that cannot run (HTTP 503, MIA POS retries) also go to the PHP error log.
 
 ## Testing
 1. Use the MIA POS test environment and credentials provided by Finergy Tech.
@@ -63,6 +66,12 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 - Refusals of callbacks with a valid signature (unknown order, another payment method, no MIA POS payment) and payments that cannot be applied are always logged as errors, in the event log and in the PHP error log.
 - The buyer sees a fixed error text when a payment cannot be started; the API error details go to the log only.
 - API requests time out after 10 seconds. The MIA POS public key is cached; after a failed fetch it is not fetched again for 60 seconds.
+- A successful callback is decided under the order lock, from the order as it is at that moment. The MIA POS payment that pays an order is recorded in the order's payment information (transaction ID) before the order is marked paid, so a second payment of the same order is always recognised, also while the first one is still being applied.
+- A confirmed payment for an order that is already paid without a recorded MIA POS payment (marked paid by hand, by another payment method, or before this version) also gets the staff note and an error in the log: a possible double payment.
+- Starting a payment no longer rewrites the order (products, total, customer details) from a shopping cart; the cart is emptied after a payment only for a registered buyer. When the order is being updated at that moment, the buyer is asked to try again in a minute.
+- A buyer who returns with a link that does not match the order's current payment, for example the link of an earlier QR code of the same order, sees the neutral "Your payment is being processed" message instead of "Session expired or invalid". The order is then updated by the callback.
+- A callback is checked with the API settings of the order's own payment method. Payment methods of the same terminal with different API settings are a configuration error: the callback is answered with an error and logged, and the order is not changed.
+- Callbacks refused before the signature check are written to the event log only with `MIA_POS_DEBUG` (see Debug log). Logged texts that come from a callback have their control characters replaced, also in the PHP error log.
 
 ## Support
 For any issues or questions, please contact:

@@ -31,8 +31,8 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 6. Configurați setările necesare în fila **Configure** și salvați.
 
 ## Actualizarea de la versiunea 1.0
-1. Copiați fișierele din arhiva nouă peste cele instalate, păstrând căile lor. **Nu** dezinstalați și nu reinstalați modulul: dezinstalarea șterge tabelul `mia_pos_payments`, golește setările metodelor de plată MIA POS și le dezactivează, astfel comenzile în curs își pierd plata MIA POS și nu mai pot fi achitate prin ea.
-2. Versiunea 1.0.1 adaugă variabila de limbă `mia_pos.text_payment_processing`. Copierea fișierelor nu o adaugă: până când o adăugați în **Administrare** > **Limbi** > **Traduceri**, mesajul apare în engleză în toate limbile. Textele EN, RO și RU sunt în `app/addons/mia_pos/database/data.sql`.
+1. Copiați doar dosarele `app/` și `design/` din arhiva nouă peste cele instalate, păstrând căile lor. Nu copiați fișierele README și dosarul `var/` din arhivă în rădăcina web a magazinului: fișierele README ar putea fi citite de oricine, iar modulul folosește fișierele `var/langs` doar la instalare. **Nu** dezinstalați și nu reinstalați modulul: dezinstalarea șterge tabelul `mia_pos_payments`, golește setările metodelor de plată MIA POS și le dezactivează, astfel comenzile în curs își pierd plata MIA POS și nu mai pot fi achitate prin ea.
+2. Versiunea 1.0.1 adaugă variabilele de limbă `mia_pos.text_payment_processing` și `mia_pos.error_order_busy`. Copierea fișierelor nu le adaugă: până când le adăugați în **Administrare** > **Limbi** > **Traduceri**, mesajele apar în engleză în toate limbile. Textele EN, RO și RU sunt în `app/addons/mia_pos/database/data.sql`.
 
 ## Setări
 1. **Merchant ID**: Identificatorul unic MIA POS.
@@ -45,6 +45,9 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
     - **Plata eșuată**: Statut pentru plățile nereușite.
 6. **Limbă**: Selectați limba preferată pentru pagina de plată (RO, RU, EN).
 7. **Redirect Direct** *(opțional)*: Când este activat și tipul de plată este QR, utilizatorii mobili sunt redirecționați automat către aplicația bancară la deschiderea paginii de checkout, fără a fi necesară apăsarea manuală a unui buton. Pagina continuă să verifice statusul plății în fundal și redirecționează către URL-ul de succes/eșec la finalizare.
+
+## Log de depanare
+Callback-urile refuzate înainte de verificarea semnăturii pot veni de la oricine, de aceea se scriu în jurnalul de evenimente al magazinului doar cu `MIA_POS_DEBUG` activat. Ca să le vedeți cât configurați modulul, adăugați `define('MIA_POS_DEBUG', true);` în `config.local.php` și ștergeți linia când ați terminat. Callback-urile cu semnătură validă se scriu în jurnalul de evenimente indiferent de această setare; refuzurile lor, plățile care nu pot fi aplicate și o verificare a semnăturii care nu poate rula (HTTP 503, MIA POS retrimite) ajung și în logul de erori PHP.
 
 ## Testare
 1. Utilizați mediul de test MIA POS și datele de test furnizate de Finergy Tech.
@@ -63,6 +66,12 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 - Refuzurile callback-urilor cu semnătură validă (comandă necunoscută, altă metodă de plată, fără plată MIA POS) și plățile care nu pot fi aplicate se scriu mereu în log ca erori, în jurnalul de evenimente și în logul de erori PHP.
 - Când o plată nu poate fi pornită, cumpărătorul vede un text fix de eroare; detaliile erorii API ajung doar în log.
 - Cererile către API expiră după 10 secunde. Cheia publică MIA POS este păstrată în cache; după o obținere eșuată nu este cerută din nou timp de 60 de secunde.
+- Un callback de succes este decis sub blocarea comenzii, după comanda așa cum este în acel moment. Plata MIA POS care achită o comandă se înregistrează în informațiile de plată ale comenzii (ID-ul tranzacției) înainte ca comanda să fie marcată achitată, astfel o a doua plată a aceleiași comenzi este recunoscută mereu, chiar și cât timp prima se aplică încă.
+- O plată confirmată pentru o comandă deja achitată fără o plată MIA POS înregistrată (marcată achitată manual, prin altă metodă de plată sau înainte de această versiune) primește și ea nota pentru personal și o eroare în log: o posibilă plată dublă.
+- Pornirea unei plăți nu mai rescrie comanda (produse, sumă, datele clientului) dintr-un coș de cumpărături; coșul se golește după plată doar pentru un cumpărător înregistrat. Când comanda este actualizată chiar în acel moment, cumpărătorul este rugat să încerce din nou peste un minut.
+- Un cumpărător care revine cu un link ce nu corespunde plății curente a comenzii, de exemplu linkul unui cod QR anterior al aceleiași comenzi, vede mesajul neutru „Plata dvs. este în curs de procesare” în loc de „Sesiune expirată sau invalidă”. Comanda este apoi actualizată de callback.
+- Un callback este verificat cu setările API ale metodei de plată a comenzii. Metodele de plată ale aceluiași terminal cu setări API diferite sunt o eroare de configurare: callback-ul primește un răspuns de eroare și se scrie în log, iar comanda nu se schimbă.
+- Callback-urile refuzate înainte de verificarea semnăturii se scriu în jurnalul de evenimente doar cu `MIA_POS_DEBUG` (vedeți Log de depanare). În textele din callback scrise în log, caracterele de control sunt înlocuite, și în logul de erori PHP.
 
 ## Suport
 Pentru asistență, contactați:
