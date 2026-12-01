@@ -476,8 +476,9 @@ function processCallback($raw_post)
         exit('OK');
     } catch (Throwable $e) {
         // Also when an error stops the request after the order was marked paid (a mail that cannot be sent,
-        // for one): the operator must see it whatever the log settings.
-        miaLogError("MIA POS callback processing error, MIA POS will retry: " . miaLogText($e->getMessage()));
+        // for one): the operator must see it whatever the log settings. A log that fails too does not stop
+        // the answer: MIA POS retries a 500.
+        miaLogSafely("MIA POS callback processing error, MIA POS will retry: " . miaLogText($e->getMessage()));
         http_response_code(500);
         exit('Internal server error');
     }
