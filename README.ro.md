@@ -2,6 +2,8 @@
 
 Integrați sistemul de plată **MIA POS** în magazinul dumneavoastră CS-Cart pentru a accepta plăți online prin coduri QR și cereri directe de plată (RTP).
 
+Versiunea 1.0.1
+
 ## Descriere
 
 MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folosind coduri QR și Request to Pay. Modulul suportă actualizarea automată a statutului comenzilor și mai multe limbi.
@@ -28,6 +30,10 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 5. În lista **Processor**, selectați **MIA POS**.
 6. Configurați setările necesare în fila **Configure** și salvați.
 
+## Actualizarea de la versiunea 1.0
+1. Copiați fișierele din arhiva nouă peste cele instalate, păstrând căile lor. **Nu** dezinstalați și nu reinstalați modulul: dezinstalarea șterge tabelul `mia_pos_payments`, golește setările metodelor de plată MIA POS și le dezactivează, astfel comenzile în curs își pierd plata MIA POS și nu mai pot fi achitate prin ea.
+2. Versiunea 1.0.1 adaugă variabila de limbă `mia_pos.text_payment_processing`. Copierea fișierelor nu o adaugă: până când o adăugați în **Administrare** > **Limbi** > **Traduceri**, mesajul apare în engleză în toate limbile. Textele EN, RO și RU sunt în `app/addons/mia_pos/database/data.sql`.
+
 ## Setări
 1. **Merchant ID**: Identificatorul unic MIA POS.
 2. **Terminal ID**: Oferit de MIA POS în timpul înregistrării.
@@ -44,6 +50,19 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 1. Utilizați mediul de test MIA POS și datele de test furnizate de Finergy Tech.
 2. Simulați plăți și verificați actualizarea statutului comenzilor.
 3. Verificați notificările callback pentru plăți reușite și eșuate.
+
+## Istoricul versiunilor
+
+### 1.0.1
+- Comanda este marcată ca achitată doar după ce API-ul MIA POS confirmă plata: terminalul acestui magazin, comanda, suma și valuta ei. O comandă în orice status de achitare este considerată achitată.
+- Callback-urile cu un câmp pe care MIA POS nu îl semnează, cu o valoare care conține `;` sau fără un câmp obligatoriu sunt refuzate. Orice callback refuzat înainte de verificarea semnăturii primește același răspuns, ca cel care trimite cererea să nu afle ce comenzi și terminale sunt ale acestui magazin.
+- Revenirea cumpărătorului pe pagina de succes sau de eșec modifică comanda doar după răspunsul API-ului MIA POS. Când cumpărătorul revine în timp ce un callback actualizează aceeași comandă, vede mesajul neutru „Plata dvs. este în curs de procesare” în loc de o eroare.
+- O plată nouă pornește doar pentru o comandă nouă sau care așteaptă plata. Pornirea ei blochează comanda și o citește din nou: o comandă achitată sau închisă între timp își păstrează statusul și nu se pornește o plată nouă.
+- Dacă cumpărătorul a pornit plata de două ori și a achitat codul QR anterior, acea plată achită comanda cât timp comanda încă așteaptă plata.
+- O plată confirmată care nu poate fi aplicată (comanda este închisă, suma diferă sau comanda este deja achitată cu altă plată: o posibilă plată dublă) lasă comanda neschimbată și primește o notă pentru personal, „received but not applied - check manually”, adăugată o singură dată.
+- Refuzurile callback-urilor cu semnătură validă (comandă necunoscută, altă metodă de plată, fără plată MIA POS) și plățile care nu pot fi aplicate se scriu mereu în log ca erori, în jurnalul de evenimente și în logul de erori PHP.
+- Când o plată nu poate fi pornită, cumpărătorul vede un text fix de eroare; detaliile erorii API ajung doar în log.
+- Cererile către API expiră după 10 secunde. Cheia publică MIA POS este păstrată în cache; după o obținere eșuată nu este cerută din nou timp de 60 de secunde.
 
 ## Suport
 Pentru asistență, contactați:
