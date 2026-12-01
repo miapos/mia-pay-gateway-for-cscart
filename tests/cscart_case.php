@@ -110,8 +110,28 @@ function h_method_params($payment_id)
 }
 
 /**
- * Scenarios db_error down and persistent: once the outage has begun, every database call fails; GET_LOCK and
- * RELEASE_LOCK ($isLock) only when the connection is lost (down).
+ * Scenarios db_error down and persistent: the outage begins at the first write of the request (saving the
+ * started payment, or the paying payment record), down_at_token at the return's token read (then as down).
+ * With the connection (down), MySQL drops the named locks.
+ */
+function h_outage_begins()
+{
+    $H = &$GLOBALS['H'];
+    if ($H['db_error'] === 'down_at_token') {
+        $H['db_error'] = 'down';
+    }
+    if ($H['db_error'] === 'down' || $H['db_error'] === 'persistent') {
+        $H['outage'] = true;
+        if ($H['db_error'] === 'down') {
+            $H['held'] = 0;
+        }
+        h_outage();
+    }
+}
+
+/**
+ * Once the outage has begun, every database call fails; GET_LOCK and RELEASE_LOCK ($isLock) only when the
+ * connection is lost (down).
  */
 function h_outage($isLock = false)
 {
@@ -166,6 +186,7 @@ function db_get_array($sql)
 function fn_update_order_payment_info($order_id, $data)
 {
     h_outage();
+    h_outage_begins();
     if ($GLOBALS['H']['db_error'] === 'exception') {
         $GLOBALS['H']['db_error'] = null;
         throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', 'HARNESS_SQL_DETAIL Lock wait timeout exceeded', 1205));
@@ -229,6 +250,9 @@ function db_get_field($sql)
 function db_get_row($sql, $order_id)
 {
     h_outage();
+    if ($GLOBALS['H']['db_error'] === 'down_at_token') {
+        h_outage_begins();
+    }
     if ($GLOBALS['H']['db_error'] === 'token_read') {
         $GLOBALS['H']['db_error'] = null;
         throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', 'HARNESS_SQL_DETAIL Too many connections', 1040));
@@ -294,7 +318,7 @@ function fn_set_storage_data($key, $data = '')
 
 /**
  * The CS-Cart database connection of the payment start: the payment saved for the order. Scenarios db_error
- * down and persistent: the outage begins here (with the connection, MySQL drops the named locks).
+ * down and persistent: the outage begins here.
  */
 class H_CsDb
 {
@@ -302,14 +326,8 @@ class H_CsDb
     {
         $args = func_get_args();
         h_outage();
+        h_outage_begins();
         $H = &$GLOBALS['H'];
-        if ($H['db_error'] === 'down' || $H['db_error'] === 'persistent') {
-            $H['outage'] = true;
-            if ($H['db_error'] === 'down') {
-                $H['held'] = 0;
-            }
-            h_outage();
-        }
         if ($H['db_error'] === 'exception') {
             // As CS-Cart's database connection throws it: the error text, its code and the SQL statement.
             $H['db_error'] = null;
