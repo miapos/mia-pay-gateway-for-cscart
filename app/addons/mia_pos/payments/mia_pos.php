@@ -22,6 +22,9 @@ defined('MIA_POS_PUBLIC_KEY_MIN_AGE') || define('MIA_POS_PUBLIC_KEY_MIN_AGE', 30
 // Seconds after a failed key fetch before the key is fetched again, so a flood of callbacks while the key
 // is not cached does not turn into a flood of API calls.
 defined('MIA_POS_PUBLIC_KEY_RETRY_SECONDS') || define('MIA_POS_PUBLIC_KEY_RETRY_SECONDS', 60);
+// The key of the order's payment information that holds the MIA POS payment that paid the order: the key
+// CS-Cart payment processors keep the paying transaction under.
+defined('MIA_POS_PAID_BY_KEY') || define('MIA_POS_PAID_BY_KEY', 'transaction_id');
 
 if (defined('PAYMENT_NOTIFICATION')) {
     $order_id = !empty($_REQUEST['orderId']) ? (int)$_REQUEST['orderId'] : 0;
@@ -229,11 +232,13 @@ function processRedirectUrl($mode, $order_id, $received_salt)
             fn_redirect(fn_url('checkout.complete?order_id=' . $order_id));
             return;
         }
-        if ($outcome === 'paid_by_other') {
-            // Another payment of the order paid it meanwhile: a note for the staff, a neutral message for the buyer.
+        $paid_otherwise = $outcome === 'paid_by_other' || $outcome === 'paid_unmarked';
+        if ($paid_otherwise) {
+            // The order was paid meanwhile, by another payment or otherwise: a note for the staff, a neutral
+            // message for the buyer.
             miaRecordUnappliedPayment($order_id, $pay_id, miaDoublePaymentReason($order_id));
         }
-        if ($outcome === 'busy' || $outcome === 'paid_by_other') {
+        if ($outcome === 'busy' || $paid_otherwise) {
             // Not an error for the buyer: the callback is updating the order right now, or has paid it.
             logEvent("{$mode} URL: order ID {$order_id} is being updated by another request ({$outcome})");
             miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
@@ -354,19 +359,9 @@ function processCallback($raw_post)
             handleOtherMiaPayment($sdk, $order_id, $pay_id, (string)$result['status'], $stored_pay_id, $terminal_id);
         }
 
-        $current_order_status = $order_info['status'];
-
-        if (!isOrderAwaitingMiaPayment($order_info)) {
-            // A successful payment for an order that is closed (cancelled, for example) and not paid: once the
-            // API confirms it, the staff get a note to check it; the order status is not changed.
-            if ($result_status === 'SUCCESS' && !isOrderPaidForMia($order_info)) {
-                confirmAndCompleteMiaPayment($sdk, $order_id, $stored_pay_id, $terminal_id);
-            }
-            logEvent("MIA POS callback order $order_id is already in a final state [$current_order_status]. Ignoring callback for status $result_status.");
-            http_response_code(200);
-            exit('OK');
-        }
-
+        // The order read above only routes the callback. Whether the order is paid, closed or waiting, and by
+        // which payment it was paid, is decided under the order lock from the order as it is then: another
+        // request may be completing it right now.
         switch ($result_status) {
             case 'SUCCESS':
                 confirmAndCompleteMiaPayment($sdk, $order_id, $stored_pay_id, $terminal_id);
@@ -378,10 +373,14 @@ function processCallback($raw_post)
             case 'FAILED':
             case 'EXPIRED':
                 $target = miaPaymentFailed($result_status) ? 'failed' : 'pending';
-                if (setMiaOrderStatusByPayment($order_id, $target, $result, 'callback') === 'busy') {
+                $outcome = setMiaOrderStatusByPayment($order_id, $target, $result, 'callback');
+                if ($outcome === 'busy') {
                     logEvent("MIA POS callback: order ID $order_id is being updated by another request, MIA POS will retry");
                     http_response_code(503);
                     exit('Order is busy, retry later');
+                }
+                if ($outcome === 'not_awaiting') {
+                    logEvent("MIA POS callback: order ID $order_id does not wait for payment, callback for status $result_status ignored");
                 }
                 break;
 
@@ -415,15 +414,6 @@ function processPaymentSuccess($order_id, $order_info, $payment, $source)
 
     logEvent($order_note);
 
-    list($carts) = fn_get_carts(['user_id' => $order_info['user_id']]);
-    $cart = reset($carts);
-    if (!empty($cart)) {
-        $cart['products'] = fn_get_cart_products($cart['user_id'], []);
-        fn_extract_cart_content($cart, $order_info['user_id']);
-        fn_clear_cart($cart);
-        fn_save_cart_content($cart, $order_info['user_id']);
-    }
-
     $completed_status_id = $order_info['payment_method']['processor_params']['completed_status_id'];
     fn_change_order_status(
         $order_id,
@@ -433,7 +423,21 @@ function processPaymentSuccess($order_id, $order_info, $payment, $source)
     );
 
     $updated = fn_get_order_info($order_id);
-    return !empty($updated) && $updated['status'] === $completed_status_id;
+    if (empty($updated) || $updated['status'] !== $completed_status_id) {
+        return false;
+    }
+
+    // The order is paid: the buyer's cart is emptied after the status change, so an error here leaves a paid
+    // order, not a paid buyer with an order still waiting.
+    list($carts) = fn_get_carts(['user_id' => $order_info['user_id']]);
+    $cart = reset($carts);
+    if (!empty($cart)) {
+        $cart['products'] = fn_get_cart_products($cart['user_id'], []);
+        fn_extract_cart_content($cart, $order_info['user_id']);
+        fn_clear_cart($cart);
+        fn_save_cart_content($cart, $order_info['user_id']);
+    }
+    return true;
 }
 
 /**
@@ -444,10 +448,10 @@ function processPaymentSuccess($order_id, $order_info, $payment, $source)
  *  - a SUCCESS callback the API does not show as finished yet, or without a status: 503, MIA POS retries;
  *  - the API shows another order or terminal, or a payment that is not SUCCESS: 200, nothing changes;
  *  - SUCCESS for the order's total in MDL, order still waiting: the payment pays the order (the buyer paid
- *    the earlier QR) and becomes the order's payment; order paid by another payment or closed already: a
- *    staff note on the order and an error in the log for the merchant to check, 200 (503 while another
- *    request holds the order); order paid by this payment (a repeated callback): 200. Amount or currency
- *    differ: the same note, 200, order unchanged.
+ *    the earlier QR) and is recorded as the payment that paid it; order paid by another payment, paid with
+ *    no payment recorded or closed already: a staff note on the order and an error in the log for the
+ *    merchant to check, 200 (503 while another request holds the order); order paid by this payment (a
+ *    repeated callback): 200. Amount or currency differ: the same note, 200, order unchanged.
  * The API not answering is 503, so MIA POS retries later; an order that could not be updated is 500.
  * Always ends the request.
  */
@@ -479,7 +483,7 @@ function handleOtherMiaPayment($sdk, $order_id, $pay_id, $callback_status, $stor
     }
 
     respondToMiaCompletion(
-        completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, 'callback, earlier payment', true),
+        completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, 'callback, earlier payment'),
         $order_id,
         $pay_id,
         $payment
@@ -530,6 +534,7 @@ function respondToMiaCompletion($outcome, $order_id, $pay_id, $payment)
             miaRespond(200, 'OK');
             break;
         case 'paid_by_other':
+        case 'paid_unmarked':
             miaRespondAfterNote(miaRecordUnappliedPayment($order_id, $pay_id, miaDoublePaymentReason($order_id)));
             break;
         case 'not_awaiting':
@@ -554,17 +559,20 @@ function respondToMiaCompletion($outcome, $order_id, $pay_id, $payment)
 
 /**
  * Marks the order paid by a payment as the MIA POS API returned it. The order is read again under a lock on
- * the order, so two requests (two callbacks, or a callback and the buyer's return) cannot complete it twice.
+ * the order, so two requests (two callbacks, or a callback and the buyer's return) cannot complete it twice,
+ * and every decision about a paid order is taken from that read. The payment is recorded in the order's
+ * payment information as the one that paid it before the status changes, so a paid order shows its paying
+ * payment at every moment, also when an error stops the request after the status change.
  *
  * @return string 'paid' when this request completed the order; 'mismatch' when the API answer is not a
- *                successful payment of this shop's terminal for this order, its total and MDL; 'already_paid'
- *                when this payment has paid the order, 'paid_by_other' when the order is paid
- *                (isOrderPaidForMia()) by another payment and 'not_awaiting' when it is otherwise closed;
- *                'busy' when the lock was not obtained; 'update_failed' when the status could not be changed.
- *                Only 'paid' changes the order.
- *                With $save_payment_id, a 'paid' payment also becomes the order's saved payment.
+ *                successful payment of this shop's terminal for this order, its total and MDL; for an order
+ *                that is paid (isOrderPaidForMia()): 'already_paid' when this payment paid it, 'paid_by_other'
+ *                when another payment did and 'paid_unmarked' when no payment is recorded as paying it (paid
+ *                by hand, by another method or before this version); 'not_awaiting' when the order is
+ *                otherwise closed; 'busy' when the lock was not obtained; 'update_failed' when the status could
+ *                not be changed. Only 'paid' changes the order.
  */
-function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $source, $save_payment_id = false)
+function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $source)
 {
     if (!miaLockOrder($order_id)) {
         return 'busy';
@@ -577,24 +585,36 @@ function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $
         if (!miaPaymentMatchesOrder($payment, $pay_id, $order_id, $order_info['total'], $terminal_id)) {
             return 'mismatch';
         }
+        $paid_by = miaPayingPaymentId($order_info);
         if (isOrderPaidForMia($order_info)) {
-            // The saved payment is the one that paid the order: an earlier payment that pays it replaces it.
-            return strtolower(getStoredMiaPaymentId($order_id)) === strtolower((string)$pay_id) ? 'already_paid' : 'paid_by_other';
+            if ($paid_by === '') {
+                return 'paid_unmarked';
+            }
+            return strtolower($paid_by) === strtolower((string)$pay_id) ? 'already_paid' : 'paid_by_other';
         }
         if (!isOrderAwaitingMiaPayment($order_info)) {
             return 'not_awaiting';
         }
+        fn_update_order_payment_info($order_id, [MIA_POS_PAID_BY_KEY => (string)$pay_id]);
         if (!processPaymentSuccess($order_id, $order_info, $payment, $source)) {
+            // The order is not paid: it keeps the record it had.
+            fn_update_order_payment_info($order_id, [MIA_POS_PAID_BY_KEY => $paid_by]);
             return 'update_failed';
-        }
-        if ($save_payment_id) {
-            // The order was paid by this payment: the buyer's return must check this one, not a newer unpaid one.
-            db_query('UPDATE ?:mia_pos_payments SET payment_id = ?s WHERE order_id = ?i', $pay_id, $order_id);
         }
         return 'paid';
     } finally {
         miaUnlockOrder($order_id);
     }
+}
+
+/**
+ * The MIA POS payment recorded in the order's payment information as the one that paid the order, or '' when
+ * none is.
+ */
+function miaPayingPaymentId($order_info)
+{
+    $info = isset($order_info['payment_info']) && is_array($order_info['payment_info']) ? $order_info['payment_info'] : [];
+    return isset($info[MIA_POS_PAID_BY_KEY]) && is_string($info[MIA_POS_PAID_BY_KEY]) ? $info[MIA_POS_PAID_BY_KEY] : '';
 }
 
 /**
@@ -811,8 +831,8 @@ function miaVerifySignature($sdk, $base_url, $result_str, $signature)
  * A successful payment that MIA POS confirmed but that was not applied to the order: a note for the staff on
  * the order (not shown to the buyer, added once) and an error that is logged whatever the log settings,
  * once with the note. The note is added under the order lock, so parallel callbacks add it once. It is
- * added even if the order has become paid meanwhile: the stored payment id cannot tell whether this payment
- * paid it, and a note too many is safer than a double payment nobody sees.
+ * added even if the order has become paid meanwhile: a note too many is safer than a double payment nobody
+ * sees.
  *
  * @return bool False when the order lock was not obtained: the note is not added yet, MIA POS should retry.
  */
@@ -843,10 +863,13 @@ function miaRecordUnappliedPayment($order_id, $pay_id, $reason)
     return true;
 }
 
-/** The reason of a double payment note: the order's saved payment, the one that paid it. */
+/** The reason of a double payment note: the payment recorded as having paid the order, when there is one. */
 function miaDoublePaymentReason($order_id)
 {
-    return 'order already paid by payment ' . preg_replace('/[^A-Za-z0-9-]/', '', getStoredMiaPaymentId($order_id)) . ', possible double payment';
+    $paid_by = preg_replace('/[^A-Za-z0-9-]/', '', miaPayingPaymentId(fn_get_order_info($order_id)));
+    return $paid_by === ''
+        ? 'order already marked paid, no MIA POS payment recorded as paying it, possible double payment'
+        : 'order already paid by payment ' . $paid_by . ', possible double payment';
 }
 
 /** Answers a callback after miaRecordUnappliedPayment(): 200, or 503 when the note could not be added yet. */
