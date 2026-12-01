@@ -201,8 +201,10 @@ function miaBuyerError($text)
  * the order's payment: paid when the API shows a successful payment of this shop's terminal for this order,
  * its total and MDL; failed when that payment ended without success. An API error, an answer without a
  * known status or an answer for another order, terminal or amount change nothing. An API error, and a
- * successful payment that did not complete the order, show the neutral "being processed" notice, as the token
- * has matched and the buyer may have paid; the other answers show the verification error.
+ * successful payment that did not complete the order otherwise than by not matching it, show the neutral
+ * "being processed" notice, as the token has matched and the buyer may have paid; the other answers show the
+ * verification error, a successful payment that does not match the order with a line for the shop whatever
+ * the log settings.
  */
 function processRedirectUrl($mode, $order_id, $received_salt)
 {
@@ -289,6 +291,15 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
             // Not an error for the buyer: the callback is updating the order right now, or has paid it.
             logEvent("{$mode} URL: order ID {$order_id} is being updated by another request ({$outcome})");
             miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
+            return;
+        }
+        if ($outcome === 'mismatch') {
+            // A successful payment for another amount, terminal, order or currency: the callback refuses it too, so
+            // the order does not complete by itself. The buyer gets the verification error and the shop, from the
+            // log whatever its settings, reconciles the payment by hand.
+            $differ = miaPaymentDifferences($payment, $pay_id, $order_id, $order_info['total'], $params['terminal_id']);
+            miaLogError("{$mode} URL: payment {$pay_id} of order ID {$order_id} is successful in MIA POS but does not match the order (differing: " . ($differ ? implode(', ', $differ) : 'unknown') . "), order not changed; the shop must check the payment");
+            miaRedirectToCheckout('mia_pos.error_payment_verification');
             return;
         }
         logEvent("{$mode} URL: payment {$pay_id} of order ID {$order_id} not applied ({$outcome}), order not changed", 'error');
@@ -784,6 +795,35 @@ function miaPaymentMatchesOrder($payment, $pay_id, $order_id, $order_total, $ter
         && is_numeric($payment['amount'])
         && number_format((float)$payment['amount'], 2, '.', '') === number_format((float)$order_total, 2, '.', '')
         && strtoupper((string)$payment['currency']) === 'MDL';
+}
+
+/**
+ * The fields of a MIA POS API answer that miaPaymentMatchesOrder() finds different from the order (a missing
+ * field is different): names only, no values.
+ *
+ * @return string[] Of paymentId, orderId, terminalId, amount and currency.
+ */
+function miaPaymentDifferences($payment, $pay_id, $order_id, $order_total, $terminal_id)
+{
+    $payment = is_array($payment) ? $payment : [];
+    $differ = [];
+    if (!isset($payment['paymentId']) || strtolower((string)$payment['paymentId']) !== strtolower((string)$pay_id)) {
+        $differ[] = 'paymentId';
+    }
+    if (!isset($payment['orderId']) || (string)$payment['orderId'] !== (string)$order_id) {
+        $differ[] = 'orderId';
+    }
+    if (!isset($payment['terminalId']) || (string)$payment['terminalId'] !== (string)$terminal_id) {
+        $differ[] = 'terminalId';
+    }
+    if (!isset($payment['amount']) || !is_numeric($payment['amount'])
+        || number_format((float)$payment['amount'], 2, '.', '') !== number_format((float)$order_total, 2, '.', '')) {
+        $differ[] = 'amount';
+    }
+    if (!isset($payment['currency']) || strtoupper((string)$payment['currency']) !== 'MDL') {
+        $differ[] = 'currency';
+    }
+    return $differ;
 }
 
 /** The MIA POS API answer shows the payment as a payment of this shop's terminal for the order. */
