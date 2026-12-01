@@ -404,7 +404,9 @@ function processCallback($raw_post)
         http_response_code(200);
         exit('OK');
     } catch (Throwable $e) {
-        logEvent("MIA POS callback processing error, message: " . miaLogText($e->getMessage()), 'error');
+        // Also when an error stops the request after the order was marked paid (a mail that cannot be sent,
+        // for one): the operator must see it whatever the log settings.
+        miaLogError("MIA POS callback processing error, MIA POS will retry: " . miaLogText($e->getMessage()));
         http_response_code(500);
         exit('Internal server error');
     }

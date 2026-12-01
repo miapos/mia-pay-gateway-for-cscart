@@ -47,7 +47,7 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 7. **Direct Redirect** *(optional)*: When enabled and Payment Type is QR, mobile users are automatically redirected to the banking app when the checkout page opens, without needing to tap a button manually. The page continues polling payment status in the background and redirects to the success/fail URL upon completion.
 
 ## Debug log
-Callbacks refused before the signature check can come from anyone, so they are written to the shop's event log only when `MIA_POS_DEBUG` is on. To see them while you set up the add-on, add `define('MIA_POS_DEBUG', true);` to `config.local.php`, and remove it when you are done. Callbacks with a valid signature are logged in the event log whatever this setting; refusals of them, payments that cannot be applied and a signature check that cannot run (HTTP 503, MIA POS retries) also go to the PHP error log.
+Callbacks refused before the signature check can come from anyone, so they are written to the shop's event log only when `MIA_POS_DEBUG` is on. To see them while you set up the add-on, add `define('MIA_POS_DEBUG', true);` to `config.local.php`, and remove it when you are done. Callbacks with a valid signature are logged in the event log whatever this setting; refusals of them, payments that cannot be applied, a signature check that cannot run (HTTP 503) and errors while a callback is processed (HTTP 500) also go to the PHP error log; MIA POS sends such callbacks again.
 
 ## Testing
 1. Use the MIA POS test environment and credentials provided by Finergy Tech.
