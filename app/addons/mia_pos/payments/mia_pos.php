@@ -25,6 +25,9 @@ defined('MIA_POS_PUBLIC_KEY_RETRY_SECONDS') || define('MIA_POS_PUBLIC_KEY_RETRY_
 // The key of the order's payment information that holds the MIA POS payment that paid the order: the key
 // CS-Cart payment processors keep the paying transaction under.
 defined('MIA_POS_PAID_BY_KEY') || define('MIA_POS_PAID_BY_KEY', 'transaction_id');
+// Callbacks whose signature is not verified yet can be sent by anybody: they reach the shop's database log
+// only when this is set to true (in config.local.php, for example) to look into a problem.
+defined('MIA_POS_DEBUG') || define('MIA_POS_DEBUG', false);
 
 if (defined('PAYMENT_NOTIFICATION')) {
     $order_id = !empty($_REQUEST['orderId']) ? (int)$_REQUEST['orderId'] : 0;
@@ -267,7 +270,7 @@ function processCallback($raw_post)
 {
     try {
         // Nothing of the body is logged before the signature is verified: only its length and a short hash.
-        logEvent('MIA POS callback received: ' . strlen((string)$raw_post) . ' bytes, sha256 ' . substr(hash('sha256', (string)$raw_post), 0, 12));
+        miaLogUnverified('MIA POS callback received: ' . strlen((string)$raw_post) . ' bytes, sha256 ' . substr(hash('sha256', (string)$raw_post), 0, 12));
 
         $callback_data = json_decode($raw_post, true);
         if (json_last_error() !== JSON_ERROR_NONE) {
@@ -317,7 +320,7 @@ function processCallback($raw_post)
         try {
             $is_signature_valid = miaVerifySignature($sdk, $processor_params['base_url'], $result_str, $callback_data['signature']);
         } catch (Exception $e) {
-            logEvent('MIA POS callback: the signature could not be checked, MIA POS will retry: ' . miaLogText($e->getMessage()), 'error');
+            miaLogUnverified('MIA POS callback: the signature could not be checked, MIA POS will retry: ' . miaLogText($e->getMessage()), true);
             http_response_code(503);
             exit('Signature check failed, retry later');
         }
@@ -881,16 +884,28 @@ function miaRespondAfterNote($recorded)
 
 /**
  * Refuses a callback before its signature is verified. Every such refusal gets the same answer, so a caller
- * cannot tell which terminal codes belong to the shop; the reason goes to the log only. Ends the request.
+ * cannot tell which terminal codes belong to the shop; the reason goes to the log only (miaLogUnverified()).
+ * Ends the request.
  */
 function miaRefuseCallback($reason, $always_log = false)
 {
-    if ($always_log) {
-        miaLogError('MIA POS callback refused: ' . $reason);
-    } else {
-        logEvent('MIA POS callback refused: ' . $reason, 'error');
-    }
+    miaLogUnverified('MIA POS callback refused: ' . $reason, $always_log);
     miaRespond(400, 'Invalid callback');
+}
+
+/**
+ * Logs a line about a callback whose signature is not verified: anybody can send one, so it reaches the shop's
+ * database log only with MIA_POS_DEBUG. With $always, also the PHP error log, whatever the settings, for what
+ * an operator must notice (MIA POS sends a field the addon does not know, the key cannot be fetched).
+ */
+function miaLogUnverified($line, $always = false)
+{
+    if (MIA_POS_DEBUG) {
+        logEvent($line, 'error');
+    }
+    if ($always) {
+        error_log($line);
+    }
 }
 
 /**
