@@ -161,14 +161,14 @@ function processPaymentRequest($order_info, $processor_data)
         exit;
     } catch (Throwable $e) {
         // The buyer gets only texts of the add-on. Any other error (of the database, whose text holds the SQL
-        // query, or a PHP error) goes to the log only.
+        // query, or a PHP error) goes to the log only, and a log that fails too does not stop the answer.
         $order_id = is_array($order_info) && isset($order_info['order_id']) ? (int)$order_info['order_id'] : 0;
         if ($e instanceof Exception && $e->getCode() === MIA_POS_BUYER_ERROR) {
+            miaLogSafely('[MIA POS] Payment error: ' . $e->getMessage() . ', orderId: ' . $order_id, false);
             $error_message = $e->getMessage();
-            logEvent('[MIA POS] Payment error: ' . $error_message . ', orderId: ' . $order_id);
         } else {
+            miaLogSafely("[MIA POS] Payment for order ID $order_id could not be started: " . miaLogText($e->getMessage()));
             $error_message = miaText('mia_pos.error_payment_start');
-            miaLogError("[MIA POS] Payment for order ID $order_id could not be started: " . miaLogText($e->getMessage()));
         }
 
         // Show the error to the buyer
@@ -196,9 +196,15 @@ function miaBuyerError($text)
  */
 function processRedirectUrl($mode, $order_id, $received_salt)
 {
-    $payment_data = $order_id
-        ? db_get_row('SELECT payment_id, salt FROM ?:mia_pos_payments WHERE order_id = ?i', $order_id)
-        : [];
+    try {
+        $payment_data = $order_id
+            ? db_get_row('SELECT payment_id, salt FROM ?:mia_pos_payments WHERE order_id = ?i', $order_id)
+            : [];
+    } catch (Throwable $e) {
+        // The token cannot be checked: nothing about the order is read, the buyer gets the neutral page.
+        miaLogSafely("{$mode} URL: the token for order ID {$order_id} could not be checked: " . miaLogText($e->getMessage()));
+        $payment_data = [];
+    }
     if (!is_string($received_salt) || $received_salt === ''
         || empty($payment_data['salt']) || empty($payment_data['payment_id'])
         || !hash_equals((string)$payment_data['salt'], $received_salt)
@@ -212,6 +218,18 @@ function processRedirectUrl($mode, $order_id, $received_salt)
     }
     $pay_id = (string)$payment_data['payment_id'];
 
+    try {
+        processVerifiedReturn($mode, $order_id, $pay_id);
+    } catch (Throwable $e) {
+        miaReturnFailed($mode, $order_id, $e);
+    }
+}
+
+/**
+ * The buyer's return with a token that matches the order's current payment $pay_id: see processRedirectUrl().
+ */
+function processVerifiedReturn($mode, $order_id, $pay_id)
+{
     $order_info = fn_get_order_info($order_id);
     $methods = getMiaPaymentMethods();
     if (empty($order_info) || !isset($methods[(int)$order_info['payment_id']])) {
@@ -285,6 +303,37 @@ function processRedirectUrl($mode, $order_id, $received_salt)
     }
     setMiaOrderStatusByPayment($order_id, 'pending', $payment, $mode);
     fn_redirect(fn_url('checkout.checkout'));
+}
+
+/**
+ * The buyer's return, with a valid token, stopped on an error: of the database (its text holds the SQL query),
+ * of a mail or of a hook. The detail goes to the log only, and the order is read again: paid, the buyer sees
+ * the order result page; still waiting for payment, the neutral "being processed" message (the callback
+ * completes the order); otherwise, or when the order cannot be read, the payment verification error.
+ */
+function miaReturnFailed($mode, $order_id, $e)
+{
+    miaLogSafely("{$mode} URL: the return for order ID {$order_id} failed, order left to the callback: " . miaLogText($e->getMessage()));
+    $state = '';
+    try {
+        $order_info = fn_get_order_info($order_id);
+        if (!empty($order_info) && isOrderPaidForMia($order_info)) {
+            $state = 'paid';
+        } elseif (!empty($order_info) && isOrderAwaitingMiaPayment($order_info)) {
+            $state = 'awaiting';
+        }
+    } catch (Throwable $read_error) {
+        miaLogSafely("{$mode} URL: order ID {$order_id} could not be read again: " . miaLogText($read_error->getMessage()));
+    }
+    if ($state === 'paid') {
+        fn_redirect(fn_url('checkout.complete?order_id=' . $order_id));
+        return;
+    }
+    if ($state === 'awaiting') {
+        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
+        return;
+    }
+    miaRedirectToCheckout('mia_pos.error_payment_verification');
 }
 
 function processCallback($raw_post)
@@ -993,6 +1042,24 @@ function miaLogError($line)
 {
     error_log(miaLogText($line));
     logEvent($line, 'error');
+}
+
+/**
+ * Logs a line in a catch block that must still answer: as an error (miaLogError()) or as an event (logEvent()).
+ * When the log fails as well (the database log fails with the database), the failure goes to the PHP error
+ * log and does not escape.
+ */
+function miaLogSafely($line, $as_error = true)
+{
+    try {
+        if ($as_error) {
+            miaLogError($line);
+        } else {
+            logEvent($line);
+        }
+    } catch (Throwable $e) {
+        error_log(miaLogText('MIA POS: a log entry could not be written: ' . $e->getMessage()));
+    }
 }
 
 /** Ends the request with the HTTP code and body. */
