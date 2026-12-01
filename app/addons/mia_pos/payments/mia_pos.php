@@ -682,23 +682,41 @@ function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $
             return 'not_awaiting';
         }
         fn_update_order_payment_info($order_id, [MIA_POS_PAID_BY_KEY => (string)$pay_id]);
-        $paid = false;
         try {
             $paid = processPaymentSuccess($order_id, $order_info, $payment, $source);
-        } finally {
-            // The status could not be changed, or an error stopped the request before it was: an order that is
-            // still not paid keeps the record it had. An order paid before an error (a mail that could not be
-            // sent) keeps this payment as the one that paid it.
-            if (!$paid) {
-                $current = fn_get_order_info($order_id);
-                if (!empty($current) && !isOrderPaidForMia($current)) {
-                    fn_update_order_payment_info($order_id, [MIA_POS_PAID_BY_KEY => $paid_by]);
-                }
-            }
+        } catch (Throwable $e) {
+            miaRestorePayingPaymentId($order_id, $paid_by, $e);
+            throw $e;
         }
-        return $paid ? 'paid' : 'update_failed';
+        if (!$paid) {
+            miaRestorePayingPaymentId($order_id, $paid_by);
+            return 'update_failed';
+        }
+        return 'paid';
     } finally {
         miaUnlockOrder($order_id);
+    }
+}
+
+/**
+ * Puts back the paying payment record the order had, after a completion that did not change the status or
+ * that an error stopped before it did, while the order, read again, is still not paid. An order paid before
+ * an error (a mail that could not be sent) keeps the new record. $error is the error that stopped the
+ * completion: when putting the record back fails as well, the failure is logged and $error is the one that
+ * goes on. Without $error, the failure is thrown.
+ */
+function miaRestorePayingPaymentId($order_id, $paid_by, $error = null)
+{
+    try {
+        $current = fn_get_order_info($order_id);
+        if (!empty($current) && !isOrderPaidForMia($current)) {
+            fn_update_order_payment_info($order_id, [MIA_POS_PAID_BY_KEY => $paid_by]);
+        }
+    } catch (Throwable $restore_error) {
+        if ($error === null) {
+            throw $restore_error;
+        }
+        miaLogSafely("MIA POS: the previous paying payment of order ID $order_id could not be put back: " . miaLogText($restore_error->getMessage()));
     }
 }
 
