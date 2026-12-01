@@ -172,9 +172,16 @@ function processPaymentRequest($order_info, $processor_data)
             $error_message = miaText('mia_pos.error_payment_start');
         }
 
-        // Show the error to the buyer
-        $failed_message = __('mia_pos.payment_failed_note', ['[error]' => $error_message]);
-        fn_set_notification(NotificationSeverity::ERROR, __('error'), $failed_message);
+        // Show the error to the buyer. The texts are read from the database, which may be down: the buyer then
+        // gets the message alone under an English title.
+        try {
+            $title = __('error');
+            $failed_message = __('mia_pos.payment_failed_note', ['[error]' => $error_message]);
+        } catch (Throwable $text_error) {
+            $title = 'Error';
+            $failed_message = $error_message;
+        }
+        fn_set_notification(NotificationSeverity::ERROR, $title, $failed_message);
 
         // Redirect the customer back to the checkout page
         fn_redirect(fn_url('checkout.checkout'));
@@ -1101,8 +1108,8 @@ function miaRedirectToCheckout($message_key, $severity = NotificationSeverity::E
 }
 
 /**
- * A message of the addon. A shop that installed the addon before a message was added gets the English text
- * instead of the bare key.
+ * A message of the addon. A shop that installed the addon before a message was added, or whose database
+ * cannot be read, gets the English text instead of the bare key.
  */
 function miaText($message_key)
 {
@@ -1111,7 +1118,12 @@ function miaText($message_key)
         'mia_pos.error_order_busy' => 'The order is being updated right now. Please try again in a minute.',
         'mia_pos.error_payment_start' => 'The payment could not be started. Please try again or choose another payment method.',
     ];
-    $text = __($message_key);
+    try {
+        $text = __($message_key);
+    } catch (Throwable $e) {
+        // The texts are read from the database, which may be down.
+        $text = '';
+    }
     if (isset($fallback[$message_key]) && ($text === '' || $text === $message_key || $text === '_' . $message_key)) {
         return $fallback[$message_key];
     }
