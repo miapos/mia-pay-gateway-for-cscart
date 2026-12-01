@@ -789,18 +789,28 @@ function getStoredMiaPaymentId($order_id)
 
 /**
  * The shop's payment methods that use MIA POS, as payment method id => processor params; with a terminal
- * id, only the methods of that terminal.
+ * id, only the methods of that terminal. Anybody can send a callback with any terminal id: one query reads
+ * the stored settings of every MIA POS method, and a method whose stored settings name another terminal is
+ * not loaded. Settings that cannot be read that way are loaded and checked as before.
  */
 function getMiaPaymentMethods($terminal_id = null)
 {
     $methods = [];
-    $payment_ids = db_get_fields(
-        'SELECT p.payment_id FROM ?:payments AS p'
+    $rows = db_get_array(
+        'SELECT p.payment_id, p.processor_params FROM ?:payments AS p'
         . ' INNER JOIN ?:payment_processors AS pp ON pp.processor_id = p.processor_id'
         . ' WHERE pp.processor_script = ?s',
         'mia_pos.php'
     );
-    foreach ($payment_ids as $payment_id) {
+    foreach ($rows as $row) {
+        $payment_id = $row['payment_id'];
+        if ($terminal_id !== null && is_string($row['processor_params'])) {
+            $stored = @unserialize($row['processor_params'], ['allowed_classes' => false]);
+            if (is_array($stored) && isset($stored['terminal_id']) && is_scalar($stored['terminal_id'])
+                && (string)$stored['terminal_id'] !== (string)$terminal_id) {
+                continue;
+            }
+        }
         $data = fn_get_payment_method_data($payment_id);
         $params = isset($data['processor_params']) ? $data['processor_params'] : null;
         if (empty($params['terminal_id'])) {
