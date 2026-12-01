@@ -314,32 +314,26 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
 /**
  * The buyer's return, with a valid token, stopped on an error: of the database (its text holds the SQL query),
  * of a mail or of a hook. The detail goes to the log only, and the order is read again: paid, the buyer sees
- * the order result page; still waiting for payment, the neutral "being processed" message (the callback
- * completes the order); otherwise, or when the order cannot be read, the payment verification error.
+ * the order result page; otherwise, or when the order cannot be read, the answer of a token that does not
+ * match, the neutral "being processed" notice. Not an error: a buyer who has paid and reads "payment
+ * verification failed" may pay again, while the callback, retried by MIA POS, completes the order once the
+ * database is back.
  */
 function miaReturnFailed($mode, $order_id, $e)
 {
     miaLogSafely("{$mode} URL: the return for order ID {$order_id} failed, order left to the callback: " . miaLogText(miaStripStatement($e->getMessage())));
-    $state = '';
+    $is_paid = false;
     try {
         $order_info = fn_get_order_info($order_id);
-        if (!empty($order_info) && isOrderPaidForMia($order_info)) {
-            $state = 'paid';
-        } elseif (!empty($order_info) && isOrderAwaitingMiaPayment($order_info)) {
-            $state = 'awaiting';
-        }
+        $is_paid = !empty($order_info) && isOrderPaidForMia($order_info);
     } catch (Throwable $read_error) {
         miaLogSafely("{$mode} URL: order ID {$order_id} could not be read again: " . miaLogText(miaStripStatement($read_error->getMessage())));
     }
-    if ($state === 'paid') {
+    if ($is_paid) {
         fn_redirect(fn_url('checkout.complete?order_id=' . $order_id));
         return;
     }
-    if ($state === 'awaiting') {
-        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
-        return;
-    }
-    miaRedirectToCheckout('mia_pos.error_payment_verification');
+    miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
 }
 
 function processCallback($raw_post)
