@@ -106,24 +106,39 @@ function processPaymentRequest($order_info, $processor_data)
             throw new Exception(__('mia_pos.error_invalid_response'));
         }
 
-        updateOrderInfoByCreatedMiaPay($order_id, $response['paymentId'], $salt);
+        // A callback of an earlier payment may have paid the order meanwhile: the order is read again under its
+        // lock, and the new payment is saved and the order set to pending only while it is still payable.
+        if (!miaLockOrder($order_id)) {
+            throw new Exception(__('mia_pos.error_invalid_session'));
+        }
+        try {
+            $current = fn_get_order_info($order_id);
+            if (empty($current) || !isOrderPayableByMia($current, $processor_data['processor_params'])) {
+                logEvent("[MIA POS] Order ID $order_id no longer waits for payment, new payment {$response['paymentId']} not used", 'error');
+                throw new Exception(__('mia_pos.error_invalid_session'));
+            }
 
-        list($carts) = fn_get_carts(array(
-            'user_id' => $order_info['user_id']
-        ));
-        $cart = reset($carts);
-        $cart['products'] = fn_get_cart_products($cart['user_id'], $payment_data);
-        fn_extract_cart_content($cart, $order_info['user_id']);
+            updateOrderInfoByCreatedMiaPay($order_id, $response['paymentId'], $salt);
 
-        fn_update_order($cart, $order_id);
+            list($carts) = fn_get_carts(array(
+                'user_id' => $order_info['user_id']
+            ));
+            $cart = reset($carts);
+            $cart['products'] = fn_get_cart_products($cart['user_id'], $payment_data);
+            fn_extract_cart_content($cart, $order_info['user_id']);
 
-        // Change order status to "Pending Payment"
-        fn_change_order_status(
-            (int)$order_id,
-            $processor_data['processor_params']['pending_status_id'],
-            $order_info['status'],
-            fn_get_notification_rules(['notify_user' => true])
-        );
+            fn_update_order($cart, $order_id);
+
+            // Change order status to "Pending Payment"
+            fn_change_order_status(
+                (int)$order_id,
+                $processor_data['processor_params']['pending_status_id'],
+                $current['status'],
+                fn_get_notification_rules(['notify_user' => true])
+            );
+        } finally {
+            miaUnlockOrder($order_id);
+        }
 
         // Log successful payment initialization
         logEvent(
