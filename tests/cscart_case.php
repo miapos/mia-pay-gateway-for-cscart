@@ -229,6 +229,10 @@ function db_get_field($sql)
     if (strpos($sql, 'GET_LOCK') !== false) {
         list($locked, $paidMeanwhile) = h_lock_attempt($GLOBALS['H']);
         $GLOBALS['H']['held'] += $locked;
+        if ($locked && $GLOBALS['H']['lock'] === 'concurrent_cancelled') {
+            // The staff cancelled the order while this request waited for the lock.
+            $GLOBALS['H']['status'] = 'I';
+        }
         if ($paidMeanwhile) {
             // Another request completed the order while this one waited for the lock, recording its payment
             // as the paying one when it was a MIA POS payment.
@@ -451,6 +455,7 @@ function h_finish()
         'cart_users' => $H['cart_users'],
         'rebuilds' => $H['rebuilds'],
         'method_loads' => $H['method_loads'],
+        'start_token' => isset($H['start_token']) ? $H['start_token'] : '',
         'error' => $err && in_array($err['type'], array(E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR), true) ? $err['message'] : null,
     )));
 }
