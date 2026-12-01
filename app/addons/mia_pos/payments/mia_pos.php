@@ -50,6 +50,8 @@ if (defined('PAYMENT_NOTIFICATION')) {
 
 function processPaymentRequest($order_info, $processor_data)
 {
+    // The return token of the payment being started, left out of every text logged here.
+    $salt = '';
     try {
         // Validate order information
         if (!$order_info) {
@@ -112,7 +114,7 @@ function processPaymentRequest($order_info, $processor_data)
 
             $response = $sdk->createPayment($payment_data);
         } catch (Exception $e) {
-            miaLogError("[MIA POS] Payment for order ID $order_id could not be created: " . miaLogText(miaStripStatement($e->getMessage())));
+            miaLogError("[MIA POS] Payment for order ID $order_id could not be created: " . miaLogText(miaHideToken(miaStripStatement($e->getMessage()), $salt)));
             throw miaBuyerError(__('mia_pos.error_invalid_response'));
         }
 
@@ -153,7 +155,7 @@ function processPaymentRequest($order_info, $processor_data)
         // Log successful payment initialization
         logEvent(
             '[MIA POS] Payment initiated successfully. Payment ID: ' . $response['paymentId'] . ', orderId: ' . $order_id,
-            'Redirecting to: ' . $response['checkoutPage']
+            miaHideToken('Redirecting to: ' . $response['checkoutPage'], $salt)
         );
 
         // Redirect the user to the payment page
@@ -165,10 +167,10 @@ function processPaymentRequest($order_info, $processor_data)
         // not stop the answer.
         $order_id = is_array($order_info) && isset($order_info['order_id']) ? (int)$order_info['order_id'] : 0;
         if ($e instanceof Exception && $e->getCode() === MIA_POS_BUYER_ERROR) {
-            miaLogSafely('[MIA POS] Payment error: ' . miaStripStatement($e->getMessage()) . ', orderId: ' . $order_id, false);
+            miaLogSafely('[MIA POS] Payment error: ' . miaHideToken(miaStripStatement($e->getMessage()), $salt) . ', orderId: ' . $order_id, false);
             $error_message = $e->getMessage();
         } else {
-            miaLogSafely("[MIA POS] Payment for order ID $order_id could not be started: " . miaLogText(miaStripStatement($e->getMessage())));
+            miaLogSafely("[MIA POS] Payment for order ID $order_id could not be started: " . miaLogText(miaHideToken(miaStripStatement($e->getMessage()), $salt)));
             $error_message = miaText('mia_pos.error_payment_start');
         }
 
@@ -1164,6 +1166,15 @@ function miaPaymentSummary($payment)
         }
     }
     return json_encode($summary);
+}
+
+/**
+ * A text with the return token of a payment replaced by "[token]": an API error can echo the success and fail
+ * URLs, which carry it, and anybody who reads the log could then return as the buyer.
+ */
+function miaHideToken($text, $token)
+{
+    return $token === '' ? (string)$text : str_ireplace($token, '[token]', (string)$text);
 }
 
 /** A received text as it may go to the log: control characters replaced, cut to a bounded length. */
