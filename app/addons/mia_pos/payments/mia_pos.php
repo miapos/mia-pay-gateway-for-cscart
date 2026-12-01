@@ -129,14 +129,8 @@ function processPaymentRequest($order_info, $processor_data)
 
             updateOrderInfoByCreatedMiaPay($order_id, $response['paymentId'], $salt);
 
-            list($carts) = fn_get_carts(array(
-                'user_id' => $order_info['user_id']
-            ));
-            $cart = reset($carts);
-            $cart['products'] = fn_get_cart_products($cart['user_id'], $payment_data);
-            fn_extract_cart_content($cart, $order_info['user_id']);
-
-            fn_update_order($cart, $order_id);
+            // The order is not rebuilt from a cart: CS-Cart placed it already, and the payment was created for
+            // its total.
 
             // Change order status to "Pending Payment"
             fn_change_order_status(
@@ -428,7 +422,11 @@ function processPaymentSuccess($order_id, $order_info, $payment, $source)
     }
 
     // The order is paid: the buyer's cart is emptied after the status change, so an error here leaves a paid
-    // order, not a paid buyer with an order still waiting.
+    // order, not a paid buyer with an order still waiting. Only a registered buyer's: fn_get_carts() without a
+    // user lists the saved carts of every customer.
+    if (empty($order_info['user_id'])) {
+        return true;
+    }
     list($carts) = fn_get_carts(['user_id' => $order_info['user_id']]);
     $cart = reset($carts);
     if (!empty($cart)) {
