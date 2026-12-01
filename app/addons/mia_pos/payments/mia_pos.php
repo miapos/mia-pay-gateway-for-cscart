@@ -263,7 +263,7 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
         $sdk = MiaPosSdk::getInstance($params['base_url'], $params['merchant_id'], $params['secret_key']);
         $payment = $sdk->getPaymentStatus($pay_id);
     } catch (Exception $e) {
-        logEvent("{$mode} URL: status of payment {$pay_id} for order ID {$order_id} could not be checked, order not changed: " . miaLogText(miaStripStatement($e->getMessage())));
+        miaLogError("{$mode} URL: status of payment {$pay_id} for order ID {$order_id} could not be checked, order not changed: " . miaLogText(miaStripStatement($e->getMessage())));
         // Not an error: a buyer who has paid may pay again; the callback, retried by MIA POS, completes the order.
         miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
         return;
@@ -555,7 +555,7 @@ function handleOtherMiaPayment($sdk, $order_id, $pay_id, $callback_status, $stor
     try {
         $payment = $sdk->getPaymentStatus($pay_id);
     } catch (Exception $e) {
-        logEvent("MIA POS callback: payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText(miaStripStatement($e->getMessage())), 'error');
+        miaLogError("MIA POS callback: payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText(miaStripStatement($e->getMessage())));
         miaRespond(503, 'Payment status check failed, retry later');
     }
 
@@ -596,7 +596,7 @@ function confirmAndCompleteMiaPayment($sdk, $order_id, $pay_id, $terminal_id)
     try {
         $payment = $sdk->getPaymentStatus($pay_id);
     } catch (Exception $e) {
-        logEvent("MIA POS callback: status of payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText(miaStripStatement($e->getMessage())), 'error');
+        miaLogError("MIA POS callback: status of payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText(miaStripStatement($e->getMessage())));
         miaRespond(503, 'Payment status check failed, retry later');
     }
 
