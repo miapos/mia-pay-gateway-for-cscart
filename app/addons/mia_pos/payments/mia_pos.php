@@ -552,8 +552,9 @@ function respondToMiaCompletion($outcome, $order_id, $pay_id, $payment)
  *
  * @return string 'paid' when this request completed the order; 'mismatch' when the API answer is not a
  *                successful payment of this shop's terminal for this order, its total and MDL; 'already_paid'
- *                or 'not_awaiting' when the order does not wait for payment; 'busy' when the lock was not
- *                obtained; 'update_failed' when the status could not be changed. Only 'paid' changes the order.
+ *                when the order is paid (isOrderPaidForMia()) and 'not_awaiting' when it is otherwise closed;
+ *                'busy' when the lock was not obtained; 'update_failed' when the status could not be changed.
+ *                Only 'paid' changes the order.
  *                With $save_payment_id, a 'paid' payment also becomes the order's saved payment.
  */
 function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $source, $save_payment_id = false)
@@ -569,7 +570,7 @@ function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $
         if (!miaPaymentMatchesOrder($payment, $pay_id, $order_id, $order_info['total'], $terminal_id)) {
             return 'mismatch';
         }
-        if ($order_info['status'] === $order_info['payment_method']['processor_params']['completed_status_id']) {
+        if (isOrderPaidForMia($order_info)) {
             return 'already_paid';
         }
         if (!isOrderAwaitingMiaPayment($order_info)) {
