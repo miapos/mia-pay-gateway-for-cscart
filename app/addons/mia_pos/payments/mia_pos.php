@@ -121,7 +121,8 @@ function processPaymentRequest($order_info, $processor_data)
         // A callback of an earlier payment may have paid the order meanwhile: the order is read again under its
         // lock, and the new payment is saved and the order set to pending only while it is still payable.
         if (!miaLockOrder($order_id)) {
-            throw new Exception(__('mia_pos.error_invalid_session'));
+            // Another request (a callback, the buyer's return) is updating the order: the buyer may retry.
+            throw new Exception(miaText('mia_pos.error_order_busy'));
         }
         try {
             $current = fn_get_order_info($order_id);
@@ -974,6 +975,7 @@ function miaText($message_key)
 {
     $fallback = [
         'mia_pos.text_payment_processing' => 'Your payment is being processed. The order status will be updated shortly.',
+        'mia_pos.error_order_busy' => 'The order is being updated right now. Please try again in a minute.',
     ];
     $text = __($message_key);
     if (isset($fallback[$message_key]) && ($text === '' || $text === $message_key || $text === '_' . $message_key)) {
