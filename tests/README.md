@@ -21,6 +21,12 @@ To run these tests against the module of an older commit, check that commit out 
 
 The last line is `ALL PASSED` and the exit code is 0 when every check passes; a failed check is printed as a `FAIL` line with what was expected.
 
+## Smoke test on a real shop
+
+What the stubs cannot show is checked by hand on a CS-Cart shop before a release:
+
+- `miaRedirectToCheckout()` during a full outage: with the shop's database stopped, return from a payment to the success URL and to the fail URL. The buyer is sent to the checkout with the English notice "Your payment is being processed. The order status will be updated shortly.", not an error page (with the SEO add-on, `fn_url()` may need the database too).
+
 ## Data
 
 All data is synthetic. The RSA keys that sign the test callbacks are generated for each run in a temporary directory and removed after it; no key or credential is stored in the repository. Nothing leaves the machine: the fake API listens on the loopback interface only.

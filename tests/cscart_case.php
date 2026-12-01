@@ -39,6 +39,7 @@ $GLOBALS['H'] = array(
     'api' => $state['api'],
     'fail_update' => $state['fail_update'],
     'throw_after_status' => !empty($state['throw_after_status']),
+    'mail_error' => isset($state['mail_error']) ? $state['mail_error'] : null,
     'throw_before_status' => !empty($state['throw_before_status']),
     'params_unreadable' => !empty($state['params_unreadable']),
     'method_loads' => 0,
@@ -287,6 +288,12 @@ function fn_change_order_status($order_id, $status_to, $status_from = '', $force
         // The status is saved, then a notification fails.
         $GLOBALS['H']['throw_after_status'] = false;
         throw new Exception('HARNESS: the order mail could not be sent');
+    }
+    if ($GLOBALS['H']['mail_error'] !== null && $status_to === 'P') {
+        // The status is saved, then the mail to the customer fails with this text.
+        $text = $GLOBALS['H']['mail_error'];
+        $GLOBALS['H']['mail_error'] = null;
+        throw new Exception($text);
     }
     return true;
 }
