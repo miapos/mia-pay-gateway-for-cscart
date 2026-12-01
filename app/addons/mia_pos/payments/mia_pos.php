@@ -561,7 +561,7 @@ function handleOtherMiaPayment($sdk, $order_id, $pay_id, $callback_status, $stor
     }
 
     if (!miaPaymentIsOfOrder($payment, $pay_id, $order_id, $terminal_id)) {
-        miaLogError("MIA POS callback refused: payment $pay_id is not a payment of this shop for order ID $order_id, order not changed. API answer: " . miaLogText(json_encode($payment)));
+        miaLogError("MIA POS callback refused: payment $pay_id is not a payment of this shop for order ID $order_id, order not changed. API answer: " . miaLogText(miaPaymentSummary($payment)));
         miaRespond(200, 'OK');
     }
 
@@ -629,7 +629,7 @@ function respondToMiaCompletion($outcome, $order_id, $pay_id, $payment)
             miaRespondAfterNote(miaRecordUnappliedPayment($order_id, $pay_id, 'order does not wait for payment'));
             break;
         case 'mismatch':
-            miaLogError("MIA POS callback: payment $pay_id is not confirmed by MIA POS as a successful payment of order ID $order_id (terminal, order, amount or currency differ), order not changed. API answer: " . miaLogText(json_encode($payment)));
+            miaLogError("MIA POS callback: payment $pay_id is not confirmed by MIA POS as a successful payment of order ID $order_id (terminal, order, amount or currency differ), order not changed. API answer: " . miaLogText(miaPaymentSummary($payment)));
             if (miaPaymentStatus($payment) === 'SUCCESS') {
                 miaRespondAfterNote(miaRecordUnappliedPayment($order_id, $pay_id, 'terminal, order, amount or currency differ'));
             }
@@ -1144,6 +1144,21 @@ function miaText($message_key)
         return $fallback[$message_key];
     }
     return $text;
+}
+
+/**
+ * What the error log keeps of a MIA POS API answer: the identifiers and the fields compared with the order, as
+ * JSON. Any data of the payer the API sends stays out.
+ */
+function miaPaymentSummary($payment)
+{
+    $summary = [];
+    foreach (['paymentId', 'orderId', 'status', 'amount', 'currency', 'terminalId'] as $field) {
+        if (is_array($payment) && array_key_exists($field, $payment)) {
+            $summary[$field] = $payment[$field];
+        }
+    }
+    return json_encode($summary);
 }
 
 /** A received text as it may go to the log: control characters replaced, cut to a bounded length. */
