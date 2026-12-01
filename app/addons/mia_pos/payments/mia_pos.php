@@ -198,9 +198,9 @@ function miaBuyerError($text)
  * paid with MIA POS that still waits for payment is changed, and only by what the MIA POS API answers for
  * the order's payment: paid when the API shows a successful payment of this shop's terminal for this order,
  * its total and MDL; failed when that payment ended without success. An API error, an answer without a
- * known status or an answer for another order, terminal or amount change nothing. An API error shows the
- * neutral "being processed" notice, as the token has matched and the callback completes the order; the
- * other answers show the verification error.
+ * known status or an answer for another order, terminal or amount change nothing. An API error, and a
+ * successful payment that did not complete the order, show the neutral "being processed" notice, as the token
+ * has matched and the buyer may have paid; the other answers show the verification error.
  */
 function processRedirectUrl($mode, $order_id, $received_salt)
 {
@@ -290,7 +290,9 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
             return;
         }
         logEvent("{$mode} URL: payment {$pay_id} of order ID {$order_id} not applied ({$outcome}), order not changed", 'error');
-        miaRedirectToCheckout('mia_pos.error_payment_verification');
+        // The API shows the payment as successful: the buyer has paid. Not an error, also when the status could not
+        // be changed (an event handler blocked it, for one), so the buyer does not pay again.
+        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
         return;
     }
 
