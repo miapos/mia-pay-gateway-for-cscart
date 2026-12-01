@@ -93,13 +93,19 @@ function processPaymentRequest($order_info, $processor_data)
             JSON_PRETTY_PRINT
         ));
 
-        // Create payment via SDK
-        $sdk = MiaPosSdk::getInstance(
-            $processor_data['processor_params']['base_url'],
-            $processor_data['processor_params']['merchant_id'],
-            $processor_data['processor_params']['secret_key']);
+        // Create payment via SDK. Its error text can hold the API URL or answer: it goes to the log only, the
+        // buyer gets a fixed text.
+        try {
+            $sdk = MiaPosSdk::getInstance(
+                $processor_data['processor_params']['base_url'],
+                $processor_data['processor_params']['merchant_id'],
+                $processor_data['processor_params']['secret_key']);
 
-        $response = $sdk->createPayment($payment_data);
+            $response = $sdk->createPayment($payment_data);
+        } catch (Exception $e) {
+            logEvent("[MIA POS] Payment for order ID $order_id could not be created: " . miaLogText($e->getMessage()), 'error');
+            throw new Exception(__('mia_pos.error_invalid_response'));
+        }
 
         // Validate SDK response
         if (!isset($response['paymentId']) || !isset($response['checkoutPage'])) {
