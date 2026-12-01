@@ -43,6 +43,9 @@ $GLOBALS['H'] = array(
     'params_unreadable' => !empty($state['params_unreadable']),
     'method_loads' => 0,
     'db_error' => isset($state['db_error']) ? $state['db_error'] : null,
+    'log_fails' => !empty($state['log_fails']),
+    'restore_fails' => !empty($state['restore_fails']),
+    'marker_writes' => 0,
     'key_down' => !empty($state['key_down']),
     'lock' => isset($state['lock']) ? $state['lock'] : 'ok',
     'mia_order' => !isset($state['mia_order']) || $state['mia_order'],
@@ -138,9 +141,19 @@ function db_get_array($sql)
     return $rows;
 }
 
-/** Merges into the order's payment information, as CS-Cart does. */
+/**
+ * Merges into the order's payment information, as CS-Cart does. Scenario 'db_error' exception: the first
+ * write fails; 'restore_fails': the second one (putting the earlier record back) fails.
+ */
 function fn_update_order_payment_info($order_id, $data)
 {
+    if ($GLOBALS['H']['db_error'] === 'exception') {
+        $GLOBALS['H']['db_error'] = null;
+        throw new \Tygh\Exceptions\DatabaseException("HARNESS_SQL_DETAIL Lock wait timeout exceeded <b>(1205)</b><p>UPDATE hx_order_data SET data = 'x' WHERE order_id = 5 AND type = 'P'</p>");
+    }
+    if ($GLOBALS['H']['restore_fails'] && ++$GLOBALS['H']['marker_writes'] === 2) {
+        throw new \Tygh\Exceptions\DatabaseException("HARNESS_RESTORE_DETAIL MySQL server has gone away <b>(2006)</b><p>UPDATE hx_order_data SET data = 'y' WHERE order_id = 5 AND type = 'P'</p>");
+    }
     if ((int)$order_id === 5 && array_key_exists('transaction_id', $data)) {
         $GLOBALS['H']['marker'] = (string)$data['transaction_id'];
         $GLOBALS['H']['events'][] = array('marker', (string)$data['transaction_id']);
@@ -190,6 +203,10 @@ function db_get_field($sql)
 
 function db_get_row($sql, $order_id)
 {
+    if ($GLOBALS['H']['db_error'] === 'token_read') {
+        $GLOBALS['H']['db_error'] = null;
+        throw new \Tygh\Exceptions\DatabaseException("HARNESS_SQL_DETAIL Too many connections <b>(1040)</b><p>SELECT payment_id, salt FROM hx_mia_pos_payments WHERE order_id = 5</p>");
+    }
     $p = $GLOBALS['H']['payments'];
     if ((int)$order_id !== 5 || !$p) {
         return array();
@@ -275,7 +292,15 @@ function fn_get_cart_products($u, $p) { return array(); }
 function fn_extract_cart_content(&$cart, $u) {}
 function fn_clear_cart(&$cart) {}
 function fn_save_cart_content(&$cart, $u) {}
-function fn_log_event($t, $a, $d) { $GLOBALS['H']['log'][] = $d['data']; }
+// Scenario 'log_fails': the database log fails for the entries logged as errors (the ones the catch blocks
+// write), as the database connection throws.
+function fn_log_event($t, $a, $d)
+{
+    if ($GLOBALS['H']['log_fails'] && $d['response'] === 'error') {
+        throw new \Tygh\Exceptions\DatabaseException("HARNESS_LOG_DETAIL Table 'hx_logs' is full <b>(1114)</b><p>INSERT INTO hx_logs (type, action) VALUES ('requests', 'http')</p>");
+    }
+    $GLOBALS['H']['log'][] = $d['data'];
+}
 // Statuses that take the goods from stock, as CS-Cart counts paid ones: the pending status 'O' is one of them.
 function fn_get_order_paid_statuses() { return array('O', 'P', 'C', 'B', 'A'); }
 // An installed language value comes back marked; a value the shop does not have comes back as CS-Cart shows it.
