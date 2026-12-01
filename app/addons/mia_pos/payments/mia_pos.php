@@ -268,7 +268,7 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
         miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
         return;
     }
-    logEvent("{$mode} URL - Payment status response: " . miaLogText(json_encode($payment)));
+    logEvent("{$mode} URL - Payment status response: " . miaLogText(miaPaymentSummary($payment)));
 
     $status = miaPaymentStatus($payment);
     if ($status === 'SUCCESS') {
@@ -496,7 +496,7 @@ function processPaymentSuccess($order_id, $order_info, $payment, $source)
     $order_note = sprintf(
         "Source %s, Success mia_payment_info: %s",
         $source,
-        json_encode($payment, JSON_PRETTY_PRINT)
+        miaPaymentSummary($payment)
     );
 
     logEvent($order_note);
@@ -1150,8 +1150,8 @@ function miaText($message_key)
 }
 
 /**
- * What the error log keeps of a MIA POS API answer: the identifiers and the fields compared with the order, as
- * JSON. Any data of the payer the API sends stays out.
+ * What a log keeps of a MIA POS API answer: the identifiers and the fields compared with the order, as JSON.
+ * Any data of the payer the API sends stays out.
  */
 function miaPaymentSummary($payment)
 {
@@ -1203,7 +1203,7 @@ function processPaymentFailure($order_id, $order_info, $payment, $source)
     $order_note = sprintf(
         "Source %s, Fail mia_payment_info: %s",
         $source,
-        json_encode($payment, JSON_PRETTY_PRINT)
+        miaPaymentSummary($payment)
     );
 
     logEvent($order_note);
@@ -1221,7 +1221,7 @@ function processPaymentPending($order_id, $order_info, $payment, $source)
     $order_note = sprintf(
         "Source %s, Pending mia_payment_info: %s",
         $source,
-        json_encode($payment, JSON_PRETTY_PRINT)
+        miaPaymentSummary($payment)
     );
 
     logEvent($order_note);
