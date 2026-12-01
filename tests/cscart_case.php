@@ -1,0 +1,347 @@
+<?php
+// Runs one scenario through the real CS-Cart payment script with stubbed CS-Cart functions and a stubbed
+// API client: a callback (processCallback), a buyer's return (r_* cases, through the script's own entry
+// code with $mode = success), a payment start (p_* cases) or, for case __sign__, the sign strings of
+// h_sign_vectors(). Usage: php cscart_case.php <add-on tree> <case> <out json>
+require __DIR__ . '/common.php';
+require __DIR__ . '/stubs/tygh_stubs.php';
+
+$pluginDir = $argv[1];
+$caseName = $argv[2];
+$outFile = $argv[3];
+
+$isSign = $caseName === '__sign__';
+$isRedirect = strpos($caseName, 'r_') === 0;
+$isPay = strpos($caseName, 'p_') === 0;
+if ($isPay) {
+    $pc = h_pay_cases();
+    $state = $pc[$caseName][0];
+    $body = '';
+} elseif ($isSign) {
+    $state = array('status' => 'pending', 'payments' => array(), 'api' => array(), 'fail_update' => false);
+    $body = '';
+} elseif ($isRedirect) {
+    list($state, $query) = h_redirect_case($caseName);
+} else {
+    list($state, $body) = h_case($caseName);
+}
+
+$STATUS = array('pending' => 'O', 'paid' => 'P', 'failed' => 'F', 'cancelled' => 'I', 'shipped' => 'A', 'new' => 'N');
+$keyStorage = 'mia_pos_public_key_' . md5('https://ecomm.invalid');
+$details = isset($state['notes']) ? implode("\n", $state['notes']) : '';
+$method = isset($state['method']) ? 8 : 7;
+$GLOBALS['H'] = array(
+    'status' => $STATUS[$state['status']],
+    // The payment ids started for the order: CS-Cart keeps the latest one.
+    'payments' => $state['payments'],
+    // The paying payment: the transaction id in the order's payment information.
+    'marker' => isset($state['paid_by']) ? $state['paid_by'] : '',
+    'api' => $state['api'],
+    'fail_update' => $state['fail_update'],
+    'throw_after_status' => !empty($state['throw_after_status']),
+    'key_down' => !empty($state['key_down']),
+    'lock' => isset($state['lock']) ? $state['lock'] : 'ok',
+    'mia_order' => !isset($state['mia_order']) || $state['mia_order'],
+    'method' => $method,
+    'second_method' => isset($state['method']) ? $state['method'] : null,
+    'user_id' => empty($state['guest']) ? 1 : 0,
+    'api_calls' => array(),
+    'status_changes' => array(),
+    'events' => array(),
+    'log' => array(),
+    'redirect' => null,
+    'notify' => array(),
+    'locks' => 0,
+    'create_calls' => 0,
+    'key_calls' => 0,
+    'lock_names' => array(),
+    'details' => $details,
+    'storage' => isset($state['key_cache']) ? array($keyStorage => json_encode(h_cache_entry($state['key_cache']))) : array(),
+    'concurrent_payer' => isset($state['concurrent_payer']) ? $state['concurrent_payer'] : null,
+    'note_lock_busy' => !empty($state['note_lock_busy']),
+    'create' => isset($state['create']) ? $state['create'] : 'throw',
+    'lang_params' => array(),
+    'cart_users' => array(),
+    'rebuilds' => 0,
+);
+if (isset($state['key_failed_ago'])) {
+    $GLOBALS['H']['storage'][$keyStorage . '_failed_at'] = (string)(time() - $state['key_failed_ago']);
+}
+// The PHP error log, read back by h_finish(): CS-Cart writes errors there whatever its log settings.
+$GLOBALS['H_ERRLOG'] = tempnam(sys_get_temp_dir(), 'herr');
+ini_set('log_errors', '1');
+ini_set('error_log', $GLOBALS['H_ERRLOG']);
+$GLOBALS['H_KEY_STORAGE'] = $keyStorage;
+$GLOBALS['H_LANG_MISSING'] = !empty($state['lang_missing']);
+$GLOBALS['H_STATUS'] = $STATUS;
+// The add-on's debug log switch (config.local.php in a shop), on unless the scenario turns it off.
+define('MIA_POS_DEBUG', !isset($state['debug']) || $state['debug']);
+
+function h_params($secret = 's1')
+{
+    return array(
+        'merchant_id' => 'm1', 'terminal_id' => H_T_VIC, 'secret_key' => $secret,
+        'base_url' => 'https://ecomm.invalid', 'pending_status_id' => 'O',
+        'completed_status_id' => 'P', 'failed_status_id' => 'F',
+    );
+}
+
+/** Settings of payment method 7, or 8: a second method of the same terminal (scenario 'method'). */
+function h_method_params($payment_id)
+{
+    if ((int)$payment_id === 7) {
+        return h_params();
+    }
+    if ((int)$payment_id === 8 && $GLOBALS['H']['second_method'] !== null) {
+        return h_params($GLOBALS['H']['second_method'] === 'other_settings' ? 's2' : 's1');
+    }
+    return array('other' => 'x');
+}
+
+function fn_get_order_info($order_id)
+{
+    if ((int)$order_id !== 5) {
+        return false;
+    }
+    $H = $GLOBALS['H'];
+    $payment_id = $H['mia_order'] ? $H['method'] : 9;
+    return array(
+        'order_id' => 5, 'status' => $H['status'], 'total' => '150.75', 'user_id' => $H['user_id'],
+        'payment_id' => $payment_id,
+        'payment_method' => array('processor_params' => h_method_params($payment_id)),
+        'payment_info' => $H['marker'] !== '' ? array('transaction_id' => $H['marker']) : array(),
+    );
+}
+
+function fn_get_payment_method_data($payment_id)
+{
+    return array('processor_params' => h_method_params($payment_id));
+}
+
+/** Merges into the order's payment information, as CS-Cart does. */
+function fn_update_order_payment_info($order_id, $data)
+{
+    if ((int)$order_id === 5 && array_key_exists('transaction_id', $data)) {
+        $GLOBALS['H']['marker'] = (string)$data['transaction_id'];
+        $GLOBALS['H']['events'][] = array('marker', (string)$data['transaction_id']);
+    }
+}
+
+function db_get_fields($sql)
+{
+    // Payment methods with the mia_pos.php processor: 7, and 8 when the scenario has a second one (method 9
+    // is another processor).
+    if (strpos($sql, 'payment_processors') === false) {
+        return array();
+    }
+    return $GLOBALS['H']['second_method'] !== null ? array(7, 8) : array(7);
+}
+
+function db_get_field($sql)
+{
+    $args = func_get_args();
+    if (strpos($sql, 'GET_LOCK') !== false || strpos($sql, 'RELEASE_LOCK') !== false) {
+        $GLOBALS['H']['lock_names'][] = $args[1];
+    }
+    if (strpos($sql, 'SELECT details FROM ?:orders') === 0) {
+        return (int)$args[1] === 5 ? $GLOBALS['H']['details'] : '';
+    }
+    if (strpos($sql, 'GET_LOCK') !== false) {
+        list($locked, $paidMeanwhile) = h_lock_attempt($GLOBALS['H']);
+        if ($paidMeanwhile) {
+            // Another request completed the order while this one waited for the lock, recording its payment
+            // as the paying one when it was a MIA POS payment.
+            $GLOBALS['H']['status'] = 'P';
+            if ($GLOBALS['H']['concurrent_payer'] !== null) {
+                $GLOBALS['H']['marker'] = $GLOBALS['H']['concurrent_payer'];
+                $GLOBALS['H']['concurrent_payer'] = null;
+            }
+        }
+        return $locked;
+    }
+    if (strpos($sql, 'RELEASE_LOCK') !== false) {
+        return 1;
+    }
+    $p = $GLOBALS['H']['payments'];
+    return ((int)$args[1] === 5 && $p) ? end($p) : '';
+}
+
+function db_get_row($sql, $order_id)
+{
+    $p = $GLOBALS['H']['payments'];
+    if ((int)$order_id !== 5 || !$p) {
+        return array();
+    }
+    return array('payment_id' => end($p), 'salt' => h_token(count($p) - 1));
+}
+
+function fn_change_order_status($order_id, $status_to, $status_from = '', $force = array())
+{
+    $GLOBALS['H']['status_changes'][] = array($status_from, $status_to);
+    if ($GLOBALS['H']['fail_update'] || $status_from === $status_to) {
+        return false;
+    }
+    $GLOBALS['H']['status'] = $status_to;
+    $GLOBALS['H']['events'][] = array('status', $status_to);
+    if ($GLOBALS['H']['throw_after_status'] && $status_to === 'P') {
+        // The status is saved, then a notification fails.
+        $GLOBALS['H']['throw_after_status'] = false;
+        throw new Exception('HARNESS: the order mail could not be sent');
+    }
+    return true;
+}
+
+function db_query($sql)
+{
+    $args = func_get_args();
+    // Earlier versions replaced the order's payment id with the paying one.
+    if (strpos($sql, 'UPDATE ?:mia_pos_payments SET payment_id') === 0 && (int)$args[2] === 5) {
+        $GLOBALS['H']['payments'][] = $args[1];
+    }
+    if (strpos($sql, 'UPDATE ?:orders SET details') === 0 && (int)$args[2] === 5) {
+        $GLOBALS['H']['details'] = $args[1];
+    }
+}
+
+function fn_get_storage_data($key)
+{
+    return isset($GLOBALS['H']['storage'][$key]) ? $GLOBALS['H']['storage'][$key] : '';
+}
+
+function fn_set_storage_data($key, $data = '')
+{
+    $GLOBALS['H']['storage'][$key] = $data;
+}
+
+/** The CS-Cart database connection of the payment start: the payment saved for the order. */
+class H_CsDb
+{
+    public function query($sql)
+    {
+        $args = func_get_args();
+        if (strpos($sql, 'INSERT INTO ?:mia_pos_payments') !== false && (int)$args[1] === 5) {
+            $GLOBALS['H']['payments'][] = $args[2];
+        }
+    }
+}
+\Tygh\Tygh::$app['db'] = new H_CsDb();
+
+function fn_get_notification_rules($a) { return array(); }
+// [carts, search parameters], as CS-Cart returns them; the buyers whose cart is read are recorded.
+function fn_get_carts($p)
+{
+    $GLOBALS['H']['cart_users'][] = isset($p['user_id']) ? $p['user_id'] : null;
+    return array(array(array('user_id' => isset($p['user_id']) ? $p['user_id'] : 2)), array());
+}
+function fn_update_order($cart, $order_id) { $GLOBALS['H']['rebuilds']++; }
+function fn_get_cart_products($u, $p) { return array(); }
+function fn_extract_cart_content(&$cart, $u) {}
+function fn_clear_cart(&$cart) {}
+function fn_save_cart_content(&$cart, $u) {}
+function fn_log_event($t, $a, $d) { $GLOBALS['H']['log'][] = $d['data']; }
+// Statuses that take the goods from stock, as CS-Cart counts paid ones: the pending status 'O' is one of them.
+function fn_get_order_paid_statuses() { return array('O', 'P', 'C', 'B', 'A'); }
+// An installed language value comes back marked; a value the shop does not have comes back as CS-Cart shows it.
+function __($k, $p = array()) { if ($p) { $GLOBALS['H']['lang_params'][] = $p; } return !empty($GLOBALS['H_LANG_MISSING']) && strpos($k, 'mia_pos.') === 0 ? '_' . $k : 'L:' . $k; }
+function fn_set_notification($type, $title, $message) { $GLOBALS['H']['notify'][] = $message; $GLOBALS['H']['notify_types'][] = $type; }
+function fn_redirect($u) { $GLOBALS['H']['redirect'] = $u; }
+function fn_url($u, $a = '') { return $u; }
+
+/** Whether the paying payment was recorded before the order took the completed status (null: it did not). */
+function h_marker_first($H)
+{
+    $marked = '';
+    foreach ($H['events'] as $event) {
+        if ($event[0] === 'marker') {
+            $marked = $event[1];
+        } elseif ($event[1] === 'P') {
+            return $marked !== '' && $marked === $H['marker'];
+        }
+    }
+    return null;
+}
+
+function h_finish()
+{
+    if ($GLOBALS['isSign']) {
+        return;
+    }
+    $body = ob_get_contents();
+    $err = error_get_last();
+    $H = $GLOBALS['H'];
+    register_shutdown_function(function () { @unlink($GLOBALS['H_ERRLOG']); });
+    $neutral = array_search($H['status'], $GLOBALS['H_STATUS'], true);
+    $page = null;
+    if ($H['redirect'] !== null) {
+        $page = strpos($H['redirect'], 'checkout.complete') === 0 ? 'success' : ($H['redirect'] === 'checkout.checkout' ? 'checkout' : $H['redirect']);
+    }
+    $notice = $H['notify'] ? preg_replace('/^(L:)?mia_pos\./', '', end($H['notify'])) : null;
+    $cache = isset($H['storage'][$GLOBALS['H_KEY_STORAGE']]) ? json_decode($H['storage'][$GLOBALS['H_KEY_STORAGE']], true) : null;
+    $cacheKey = null;
+    if (is_array($cache) && isset($cache['key'])) {
+        $right = h_keys();
+        $cacheKey = $cache['key'] === $right['pub_b64'] ? 'right' : 'other';
+    }
+    file_put_contents($GLOBALS['outFile'], json_encode(array(
+        'code' => http_response_code() === false ? 200 : http_response_code(), // unset = 200 on a real server
+        'body' => $body,
+        'status' => $neutral,
+        'api_calls' => $H['api_calls'],
+        'status_changes' => $H['status_changes'],
+        'notes' => implode(' | ', $H['log']),
+        'stored' => $H['payments'] ? end($H['payments']) : '',
+        'marker' => $H['marker'],
+        'marker_first' => h_marker_first($H),
+        'new_rows' => null,
+        'page' => $page,
+        'redirect_url' => $H['redirect'],
+        'error_key' => $notice,
+        'logs' => $H['log'],
+        'create_calls' => $H['create_calls'],
+        'key_calls' => $H['key_calls'],
+        'locks' => $H['locks'],
+        'lock_names' => $H['lock_names'],
+        'staff_notes' => $H['details'],
+        'customer_notes' => array(),
+        'notify_types' => isset($H['notify_types']) ? $H['notify_types'] : array(),
+        'cache' => $cacheKey,
+        'errlog' => (string)@file_get_contents($GLOBALS['H_ERRLOG']),
+        'key_failed' => isset($H['storage'][$GLOBALS['H_KEY_STORAGE'] . '_failed_at']),
+        'recorded' => in_array(H_P_NEW, $H['payments'], true),
+        'notify' => $H['notify'],
+        'lang_params' => $H['lang_params'],
+        'cart_users' => $H['cart_users'],
+        'rebuilds' => $H['rebuilds'],
+        'error' => $err && in_array($err['type'], array(E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR), true) ? $err['message'] : null,
+    )));
+}
+register_shutdown_function('h_finish');
+
+define('AREA', 'C');
+if ($isPay) {
+    // Payment start: the script runs processPaymentRequest($order_info, $processor_data) on include.
+    $order_info = fn_get_order_info(5) + array('secondary_currency' => 'MDL', 'firstname' => 'A', 'lastname' => 'B', 'phone' => '+37369000000', 'email' => 'a@example.invalid');
+    $processor_data = array('processor_params' => h_params() + array('language' => 'ro', 'payment_type' => 'qr', 'direct_redirect' => 'N'));
+} else {
+    define('PAYMENT_NOTIFICATION', true);
+}
+if ($isRedirect) {
+    $_REQUEST = $query;
+    $mode = 'success'; // the script's entry code runs processRedirectUrl
+} else {
+    $mode = 'harness'; // no branch of the script runs on include
+}
+set_include_path(__DIR__ . '/stubs');
+ob_start();
+require $pluginDir . '/app/addons/mia_pos/payments/mia_pos.php';
+if ($isSign) {
+    $out = array();
+    foreach (h_sign_vectors() as $name => $result) {
+        $out[$name] = formSignStringByResult($result, 5);
+    }
+    file_put_contents($outFile, json_encode($out));
+    exit(0);
+}
+if (!$isRedirect && !$isPay) {
+    processCallback($body);
+}
