@@ -185,8 +185,11 @@ function processRedirectUrl($mode, $order_id, $received_salt)
         || empty($payment_data['salt']) || empty($payment_data['payment_id'])
         || !hash_equals((string)$payment_data['salt'], $received_salt)
     ) {
-        logEvent("{$mode} URL: missing or wrong token for order ID {$order_id}");
-        miaRedirectToCheckout('mia_pos.error_invalid_session');
+        // One neutral page for every token that does not match: a wrong one, one of an earlier payment of the
+        // order (the order keeps only the latest; a buyer who paid the earlier QR gets the order completed by
+        // its callback) or one for an order that does not exist. The page tells nothing about the order.
+        miaLogUnverified("{$mode} URL: missing or wrong token for order ID {$order_id}");
+        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
         return;
     }
     $pay_id = (string)$payment_data['payment_id'];
