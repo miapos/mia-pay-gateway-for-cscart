@@ -922,7 +922,7 @@ function miaLogUnverified($line, $always = false)
         logEvent($line, 'error');
     }
     if ($always) {
-        error_log($line);
+        error_log(miaLogText($line));
     }
 }
 
@@ -940,11 +940,15 @@ function miaRefuseSignedCallback($order_id, $pay_id, $status, $reason, $code, $b
     miaRespond($code, $body);
 }
 
-/** Logs an error whatever the shop's log settings: in the CS-Cart log and in the PHP error log. */
+/**
+ * Logs an error whatever the shop's log settings: in the CS-Cart log and in the PHP error log. The line can
+ * hold values from a callback (a payment id, a status): in the PHP error log, one line per entry, control
+ * characters are replaced, so a value cannot start a forged entry.
+ */
 function miaLogError($line)
 {
     logEvent($line, 'error');
-    error_log($line);
+    error_log(miaLogText($line));
 }
 
 /** Ends the request with the HTTP code and body. */
