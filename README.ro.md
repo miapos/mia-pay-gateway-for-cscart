@@ -19,7 +19,7 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 - Cont MIA POS de la Finergy Tech.
 - CS-Cart versiunea **4.7.2+**.
 - PHP 7.2 sau o versiune mai nouă.
-- Extensii PHP activate: **curl**, **json**.
+- Extensii PHP activate: **curl**, **json**, **openssl**.
 - Certificat SSL activ pentru tranzacții sigure.
 
 ## Instalare

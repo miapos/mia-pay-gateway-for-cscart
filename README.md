@@ -19,7 +19,7 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 - MIA POS account registration with Finergy Tech.
 - CS-Cart version **4.7.2+**.
 - PHP 7.2 or higher.
-- Enabled PHP extensions: **curl**, **json**.
+- Enabled PHP extensions: **curl**, **json**, **openssl**.
 - Active SSL certificate for secure transactions.
 
 ## Installation
