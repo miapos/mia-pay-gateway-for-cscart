@@ -1060,11 +1060,11 @@ function miaRefuseSignedCallback($order_id, $pay_id, $status, $reason, $code, $b
  * Logs an error whatever the shop's log settings: in the PHP error log and in the CS-Cart log, in this order,
  * so the line is kept when the database log fails too. The line can hold values from a callback (a payment
  * id, a status): in the PHP error log, one line per entry, control characters are replaced, so a value cannot
- * start a forged entry. The SQL statement of a database error is left out (miaStripStatement()).
+ * start a forged entry. The SQL statement of a database error is left out (miaCutStatement()).
  */
 function miaLogError($line)
 {
-    $line = miaStripStatement($line);
+    $line = miaCutStatement($line);
     error_log(miaLogText($line));
     logEvent($line, 'error');
 }
@@ -1072,11 +1072,11 @@ function miaLogError($line)
 /**
  * Logs a line in a catch block that must still answer: as an error (miaLogError()) or as an event (logEvent()).
  * When the log fails as well (the database log fails with the database), the failure goes to the PHP error
- * log and does not escape. The SQL statement of a database error is left out of both (miaStripStatement()).
+ * log and does not escape. The SQL statement of a database error is left out of both (miaCutStatement()).
  */
 function miaLogSafely($line, $as_error = true)
 {
-    $line = miaStripStatement($line);
+    $line = miaCutStatement($line);
     try {
         if ($as_error) {
             miaLogError($line);
@@ -1154,24 +1154,30 @@ function miaLogText($text)
 }
 
 /**
- * A text as it may go to the log without an SQL statement, which can hold the buyer's data and the return
- * token. CS-Cart's database errors carry the statement after "<p>"; the text is cut there, and then at its
- * first SQL keyword, for errors in another form and for the part of a syntax error that quotes the statement.
+ * A whole log line without the SQL statement of a database error, which can hold the buyer's data and the
+ * return token: CS-Cart's database errors carry the statement after "<p>", and the line is cut there. Only
+ * this cut: the line's own text may hold words such as "update", at which miaStripStatement() cuts exception
+ * texts where they are logged.
+ */
+function miaCutStatement($text)
+{
+    $text = (string)$text;
+    $pos = stripos($text, '<p>');
+    return $pos === false ? $text : rtrim(strip_tags(substr($text, 0, $pos))) . ' (SQL statement not logged)';
+}
+
+/**
+ * An exception text as it may go to the log: without the SQL statement of a database error, cut at "<p>"
+ * (miaCutStatement()) and then at its first SQL keyword, for errors in another form and for the part of a
+ * syntax error that quotes the statement; and without e-mail addresses, as a mail error names the buyer's.
  */
 function miaStripStatement($text)
 {
-    $text = (string)$text;
-    $cut = false;
-    $pos = stripos($text, '<p>');
-    if ($pos !== false) {
-        $text = substr($text, 0, $pos);
-        $cut = true;
-    }
+    $text = miaCutStatement($text);
     if (preg_match('/\b(?:INSERT|UPDATE|SELECT|DELETE|REPLACE)\b/i', $text, $match, PREG_OFFSET_CAPTURE)) {
-        $text = substr($text, 0, $match[0][1]);
-        $cut = true;
+        $text = rtrim(strip_tags(substr($text, 0, $match[0][1]))) . ' (SQL statement not logged)';
     }
-    return $cut ? rtrim(strip_tags($text)) . ' (SQL statement not logged)' : $text;
+    return preg_replace('/[^\s<>\'"]+@[^\s<>\'"]+/', '[e-mail]', $text);
 }
 
 function processPaymentFailure($order_id, $order_info, $payment, $source)
