@@ -346,7 +346,16 @@ function processCallback($raw_post)
         if (!isset($methods[(int)$order_info['payment_id']])) {
             miaRefuseSignedCallback($order_id, $pay_id, $result_status, 'order is not paid with MIA POS', 400, 'Payment does not belong to this order');
         }
-        $terminal_id = (string)$methods[(int)$order_info['payment_id']]['terminal_id'];
+        $order_params = $methods[(int)$order_info['payment_id']];
+        $terminal_id = (string)$order_params['terminal_id'];
+        // The MIA POS client was set up from the first payment method of the terminal, to check the signature
+        // before the order is looked up, and serves one set of credentials per request. The API must be asked
+        // with the credentials of the order's own payment method: another method of the same terminal with
+        // other credentials is a configuration error.
+        if (miaApiSettings($order_params) !== miaApiSettings($processor_params)) {
+            miaLogError("MIA POS callback: the payment methods of terminal $terminal_id have different API settings, order ID $order_id not changed, MIA POS will retry");
+            miaRespond(500, 'Configuration error');
+        }
 
         $stored_pay_id = getStoredMiaPaymentId($order_id);
         if ($stored_pay_id === '') {
@@ -731,6 +740,12 @@ function isOrderPayableByMia($order_info, $params)
         ['', 'N', (string)$params['pending_status_id'], (string)$params['failed_status_id']],
         true
     );
+}
+
+/** The settings of a MIA POS payment method that the API client is set up with. */
+function miaApiSettings($params)
+{
+    return [(string)$params['base_url'], (string)$params['merchant_id'], (string)$params['secret_key']];
 }
 
 /** The MIA POS payment id saved when the payment for the order was created, or '' when there is none. */
