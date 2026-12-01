@@ -175,13 +175,11 @@ function processPaymentRequest($order_info, $processor_data)
         // Show the error to the buyer. The texts are read from the database, which may be down: the buyer then
         // gets the message alone under an English title.
         try {
-            $title = __('error');
             $failed_message = __('mia_pos.payment_failed_note', ['[error]' => $error_message]);
         } catch (Throwable $text_error) {
-            $title = 'Error';
             $failed_message = $error_message;
         }
-        fn_set_notification(NotificationSeverity::ERROR, $title, $failed_message);
+        fn_set_notification(NotificationSeverity::ERROR, miaNotificationTitle(NotificationSeverity::ERROR), $failed_message);
 
         // Redirect the customer back to the checkout page
         fn_redirect(fn_url('checkout.checkout'));
@@ -1039,7 +1037,11 @@ function miaRefuseCallback($reason, $always_log = false)
 function miaLogUnverified($line, $always = false)
 {
     if (MIA_POS_DEBUG) {
-        logEvent($line, 'error');
+        try {
+            logEvent($line, 'error');
+        } catch (Throwable $e) {
+            miaLogFailure($e);
+        }
     }
     if ($always) {
         error_log(miaLogText($line));
@@ -1088,8 +1090,14 @@ function miaLogSafely($line, $as_error = true)
             logEvent($line);
         }
     } catch (Throwable $e) {
-        error_log(miaLogText('MIA POS: a log entry could not be written: ' . miaStripStatement($e->getMessage())));
+        miaLogFailure($e);
     }
+}
+
+/** A log entry the CS-Cart log could not take (it fails with the database): the reason goes to the PHP error log. */
+function miaLogFailure($e)
+{
+    error_log(miaLogText('MIA POS: a log entry could not be written: ' . miaStripStatement($e->getMessage())));
 }
 
 /** Ends the request with the HTTP code and body. */
@@ -1102,9 +1110,20 @@ function miaRespond($code, $body)
 /** Sends the buyer back to the checkout with a message, an error unless another severity is given. */
 function miaRedirectToCheckout($message_key, $severity = NotificationSeverity::ERROR)
 {
-    $title = $severity === NotificationSeverity::ERROR ? __('error') : __('notice');
-    fn_set_notification($severity, $title, miaText($message_key));
+    fn_set_notification($severity, miaNotificationTitle($severity), miaText($message_key));
     fn_redirect(fn_url('checkout.checkout'));
+}
+
+/** The title of a message to the buyer: "Error" or "Notice", in English when the texts cannot be read. */
+function miaNotificationTitle($severity)
+{
+    $error = $severity === NotificationSeverity::ERROR;
+    try {
+        return $error ? __('error') : __('notice');
+    } catch (Throwable $e) {
+        // The texts are read from the database, which may be down.
+        return $error ? 'Error' : 'Notice';
+    }
 }
 
 /**
@@ -1117,6 +1136,9 @@ function miaText($message_key)
         'mia_pos.text_payment_processing' => 'Your payment is being processed. The order status will be updated shortly.',
         'mia_pos.error_order_busy' => 'The order is being updated right now. Please try again in a minute.',
         'mia_pos.error_payment_start' => 'The payment could not be started. Please try again or choose another payment method.',
+        'mia_pos.error_no_order' => 'Order information is missing or invalid.',
+        'mia_pos.error_payment_verification' => 'Payment verification failed. Please contact support.',
+        'mia_pos.payment_failed' => 'Payment failed. Please try another method or contact support.',
     ];
     try {
         $text = __($message_key);
