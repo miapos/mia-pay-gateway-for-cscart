@@ -244,9 +244,7 @@ function processCallback($raw_post)
 
         $callback_data = json_decode($raw_post, true);
         if (json_last_error() !== JSON_ERROR_NONE) {
-            logEvent("MIA POS callback JSON decode error: " . json_last_error_msg(), 'error');
-            http_response_code(400);
-            exit('Invalid JSON data');
+            miaRefuseCallback('JSON decode error: ' . json_last_error_msg());
         }
 
         // Проверка структуры данных
@@ -257,9 +255,7 @@ function processCallback($raw_post)
             $callback_data['result']['status'],
             $callback_data['result']['paymentId']
         ) || !is_array($callback_data['result'])) {
-            logEvent('MIA POS invalid callback data structure', 'error');
-            http_response_code(400);
-            exit('Invalid callback data structure');
+            miaRefuseCallback('invalid callback data structure');
         }
 
         $result = $callback_data['result'];
@@ -271,9 +267,7 @@ function processCallback($raw_post)
             ? getMiaPaymentMethods($result['terminalId'])
             : [];
         if (empty($methods)) {
-            logEvent('MIA POS callback refused: the payment is not from a terminal of this shop', 'error');
-            http_response_code(400);
-            exit('Payment does not belong to this shop');
+            miaRefuseCallback('the payment is not from a terminal of this shop');
         }
         $processor_params = reset($methods);
 
@@ -287,13 +281,10 @@ function processCallback($raw_post)
             $result_str = formSignStringByResult($result);
         } catch (InvalidArgumentException $e) {
             // The message names fields of the request: not logged before the signature is verified.
-            logEvent('MIA POS callback refused: result fields missing, not signed by MIA POS or not signable', 'error');
-            http_response_code(400);
-            exit('Invalid callback data');
+            miaRefuseCallback('result fields missing, not signed by MIA POS or not signable');
         }
         if (!is_string($callback_data['signature']) || $callback_data['signature'] === '') {
-            http_response_code(400);
-            exit('Invalid signature');
+            miaRefuseCallback('signature missing or not a string');
         }
         try {
             $is_signature_valid = miaVerifySignature($sdk, $processor_params['base_url'], $result_str, $callback_data['signature']);
@@ -303,9 +294,7 @@ function processCallback($raw_post)
             exit('Signature check failed, retry later');
         }
         if (!$is_signature_valid) {
-            logEvent('MIA POS Invalid signature for callback data', 'error');
-            http_response_code(400);
-            exit('Invalid signature');
+            miaRefuseCallback('invalid signature');
         }
 
         $order_id = (int)$result['orderId'];
@@ -835,6 +824,16 @@ function miaRespondAfterNote($recorded)
         miaRespond(200, 'OK');
     }
     miaRespond(503, 'Order is busy, retry later');
+}
+
+/**
+ * Refuses a callback before its signature is verified. Every such refusal gets the same answer, so a caller
+ * cannot tell which terminal codes belong to the shop; the reason goes to the log only. Ends the request.
+ */
+function miaRefuseCallback($reason)
+{
+    logEvent('MIA POS callback refused: ' . $reason, 'error');
+    miaRespond(400, 'Invalid callback');
 }
 
 /** Ends the request with the HTTP code and body. */
