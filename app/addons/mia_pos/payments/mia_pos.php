@@ -405,7 +405,7 @@ function processCallback($raw_post)
 
         $order_id = (int)$result['orderId'];
         $pay_id = (string)$result['paymentId'];
-        logEvent("MIA POS callback signature is valid for order ID: $order_id, payment ID: $pay_id. Data: " . miaLogText($raw_post));
+        logEvent("MIA POS callback signature is valid for order ID: $order_id, payment ID: $pay_id. Data: " . miaLogText(miaPaymentSummary($result)));
 
         $order_info = fn_get_order_info($order_id);
         if (!$order_info) {
@@ -1152,8 +1152,8 @@ function miaText($message_key)
 }
 
 /**
- * What a log keeps of a MIA POS API answer: the identifiers and the fields compared with the order, as JSON.
- * Any data of the payer the API sends stays out.
+ * What a log keeps of a payment as MIA POS sends it (an API answer or a callback): the identifiers and the
+ * fields compared with the order, as JSON. Any data of the payer stays out.
  */
 function miaPaymentSummary($payment)
 {
