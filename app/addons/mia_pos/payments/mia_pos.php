@@ -633,12 +633,21 @@ function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $
             return 'not_awaiting';
         }
         fn_update_order_payment_info($order_id, [MIA_POS_PAID_BY_KEY => (string)$pay_id]);
-        if (!processPaymentSuccess($order_id, $order_info, $payment, $source)) {
-            // The order is not paid: it keeps the record it had.
-            fn_update_order_payment_info($order_id, [MIA_POS_PAID_BY_KEY => $paid_by]);
-            return 'update_failed';
+        $paid = false;
+        try {
+            $paid = processPaymentSuccess($order_id, $order_info, $payment, $source);
+        } finally {
+            // The status could not be changed, or an error stopped the request before it was: an order that is
+            // still not paid keeps the record it had. An order paid before an error (a mail that could not be
+            // sent) keeps this payment as the one that paid it.
+            if (!$paid) {
+                $current = fn_get_order_info($order_id);
+                if (!empty($current) && !isOrderPaidForMia($current)) {
+                    fn_update_order_payment_info($order_id, [MIA_POS_PAID_BY_KEY => $paid_by]);
+                }
+            }
         }
-        return 'paid';
+        return $paid ? 'paid' : 'update_failed';
     } finally {
         miaUnlockOrder($order_id);
     }
