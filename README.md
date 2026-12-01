@@ -70,7 +70,7 @@ Callbacks refused before the signature check can come from anyone, so they are w
 - A confirmed payment for an order that is already paid without a recorded MIA POS payment (marked paid by hand, by another payment method, or before this version) also gets the staff note and an error in the log: a possible double payment.
 - Starting a payment no longer rewrites the order (products, total, customer details) from a shopping cart; the cart is emptied after a payment only for a registered buyer. When the order is being updated at that moment, the buyer is asked to try again in a minute.
 - A buyer who returns with a link that does not match the order's current payment, for example the link of an earlier QR code of the same order, sees the neutral "Your payment is being processed" message instead of "Session expired or invalid". The order is then updated by the callback.
-- A callback is checked with the API settings of the order's own payment method. Payment methods of the same terminal with different API settings are a configuration error: the callback is answered with an error and logged, and the order is not changed.
+- A callback is checked with the API settings of the order's own payment method. Payment methods of the same terminal with different API settings are a configuration error: the callback is answered with an error and logged, and the order is not changed. A successful payment also gets the staff note on the order, since MIA POS stops sending the callback after a day.
 - Callbacks refused before the signature check are written to the event log only with `MIA_POS_DEBUG` (see Debug log). Logged texts that come from a callback have their control characters replaced, also in the PHP error log.
 
 ## Support

@@ -369,9 +369,13 @@ function processCallback($raw_post)
         // The MIA POS client was set up from the first payment method of the terminal, to check the signature
         // before the order is looked up, and serves one set of credentials per request. The API must be asked
         // with the credentials of the order's own payment method: another method of the same terminal with
-        // other credentials is a configuration error.
+        // other credentials is a configuration error. MIA POS retries it, but only for a day: a successful
+        // payment also gets a note for the staff on the order, so a paid order does not stay waiting unseen.
         if (miaApiSettings($order_params) !== miaApiSettings($processor_params)) {
             miaLogError("MIA POS callback: the payment methods of terminal $terminal_id have different API settings, order ID $order_id not changed, MIA POS will retry");
+            if ($result_status === 'SUCCESS') {
+                miaRecordUnappliedPayment($order_id, $pay_id, 'API settings of the payment methods differ');
+            }
             miaRespond(500, 'Configuration error');
         }
 
