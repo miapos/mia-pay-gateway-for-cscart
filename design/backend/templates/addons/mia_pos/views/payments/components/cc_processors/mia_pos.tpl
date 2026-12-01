@@ -26,7 +26,7 @@
             {__("mia_pos.secret_key")}:
         </label>
         <div class="controls">
-            <input name="payment_data[processor_params][secret_key]" id="mia_pos_secret_key" type="text" value="{if $processor_params.secret_key}{$processor_params.secret_key}{/if}">
+            <input name="payment_data[processor_params][secret_key]" id="mia_pos_secret_key" type="password" autocomplete="new-password" value="{if $processor_params.secret_key}{$processor_params.secret_key}{/if}">
             <p class="muted description">
                 {__("mia_pos.secret_key_description")}
             </p>
