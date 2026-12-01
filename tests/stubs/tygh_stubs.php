@@ -8,6 +8,17 @@ namespace Tygh\Enum {
     }
 }
 
+namespace Tygh\Exceptions {
+    class AException extends \Exception
+    {
+    }
+
+    /** As CS-Cart throws it: the database error, its code and the SQL query in the message. */
+    class DatabaseException extends AException
+    {
+    }
+}
+
 namespace Tygh {
     class Tygh
     {

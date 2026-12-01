@@ -39,6 +39,10 @@ $GLOBALS['H'] = array(
     'api' => $state['api'],
     'fail_update' => $state['fail_update'],
     'throw_after_status' => !empty($state['throw_after_status']),
+    'throw_before_status' => !empty($state['throw_before_status']),
+    'params_unreadable' => !empty($state['params_unreadable']),
+    'method_loads' => 0,
+    'db_error' => isset($state['db_error']) ? $state['db_error'] : null,
     'key_down' => !empty($state['key_down']),
     'lock' => isset($state['lock']) ? $state['lock'] : 'ok',
     'mia_order' => !isset($state['mia_order']) || $state['mia_order'],
@@ -52,6 +56,7 @@ $GLOBALS['H'] = array(
     'redirect' => null,
     'notify' => array(),
     'locks' => 0,
+    'held' => 0,
     'create_calls' => 0,
     'key_calls' => 0,
     'lock_names' => array(),
@@ -115,7 +120,22 @@ function fn_get_order_info($order_id)
 
 function fn_get_payment_method_data($payment_id)
 {
+    $GLOBALS['H']['method_loads']++;
     return array('processor_params' => h_method_params($payment_id));
+}
+
+/** The MIA POS payment methods with their stored (serialized) settings, as the payments table holds them. */
+function db_get_array($sql)
+{
+    if (strpos($sql, 'payment_processors') === false) {
+        return array();
+    }
+    $rows = array();
+    foreach (db_get_fields($sql) as $payment_id) {
+        $rows[] = array('payment_id' => (string)$payment_id,
+            'processor_params' => $GLOBALS['H']['params_unreadable'] ? 'not serialized' : serialize(h_method_params($payment_id)));
+    }
+    return $rows;
 }
 
 /** Merges into the order's payment information, as CS-Cart does. */
@@ -148,6 +168,7 @@ function db_get_field($sql)
     }
     if (strpos($sql, 'GET_LOCK') !== false) {
         list($locked, $paidMeanwhile) = h_lock_attempt($GLOBALS['H']);
+        $GLOBALS['H']['held'] += $locked;
         if ($paidMeanwhile) {
             // Another request completed the order while this one waited for the lock, recording its payment
             // as the paying one when it was a MIA POS payment.
@@ -160,6 +181,7 @@ function db_get_field($sql)
         return $locked;
     }
     if (strpos($sql, 'RELEASE_LOCK') !== false) {
+        $GLOBALS['H']['held']--;
         return 1;
     }
     $p = $GLOBALS['H']['payments'];
@@ -177,6 +199,16 @@ function db_get_row($sql, $order_id)
 
 function fn_change_order_status($order_id, $status_to, $status_from = '', $force = array())
 {
+    if ($GLOBALS['H']['db_error'] === 'error') {
+        // A PHP error before the status is changed (an add-on's hook, for one); its text holds server details.
+        $GLOBALS['H']['db_error'] = null;
+        throw new TypeError('HARNESS_SQL_DETAIL fn_change_order_status(): Argument #1 must be of type int, called in /var/www/shop/app/functions/fn.cart.php');
+    }
+    if ($GLOBALS['H']['throw_before_status'] && $status_to === 'P') {
+        // The shop fails before the status is saved (an add-on's hook, for one).
+        $GLOBALS['H']['throw_before_status'] = false;
+        throw new Exception('HARNESS: a hook failed before the status change');
+    }
     $GLOBALS['H']['status_changes'][] = array($status_from, $status_to);
     if ($GLOBALS['H']['fail_update'] || $status_from === $status_to) {
         return false;
@@ -219,6 +251,11 @@ class H_CsDb
     public function query($sql)
     {
         $args = func_get_args();
+        if ($GLOBALS['H']['db_error'] === 'exception') {
+            // As CS-Cart's database connection throws it: the error text, its code and the SQL query.
+            $GLOBALS['H']['db_error'] = null;
+            throw new \Tygh\Exceptions\DatabaseException("HARNESS_SQL_DETAIL Duplicate entry '5' for key 'order_payment' <b>(1062)</b><p>INSERT INTO hx_mia_pos_payments (order_id, payment_id, salt) VALUES (5, 'x', 'y')</p>");
+        }
         if (strpos($sql, 'INSERT INTO ?:mia_pos_payments') !== false && (int)$args[1] === 5) {
             $GLOBALS['H']['payments'][] = $args[2];
         }
@@ -300,6 +337,7 @@ function h_finish()
         'create_calls' => $H['create_calls'],
         'key_calls' => $H['key_calls'],
         'locks' => $H['locks'],
+        'held' => $H['held'],
         'lock_names' => $H['lock_names'],
         'staff_notes' => $H['details'],
         'customer_notes' => array(),
@@ -312,6 +350,7 @@ function h_finish()
         'lang_params' => $H['lang_params'],
         'cart_users' => $H['cart_users'],
         'rebuilds' => $H['rebuilds'],
+        'method_loads' => $H['method_loads'],
         'error' => $err && in_array($err['type'], array(E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR), true) ? $err['message'] : null,
     )));
 }
