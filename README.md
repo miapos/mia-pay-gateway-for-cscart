@@ -32,7 +32,7 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 
 ## Updating from version 1.0
 1. Copy only the `app/` and `design/` folders of the new archive over the installed ones, keeping their paths. Do not copy the README files or the `var/` folder of the archive into the shop's web root: the README files would be readable by anyone, and the add-on uses the `var/langs` files only at installation. Do **not** uninstall and reinstall the add-on: uninstalling drops the `mia_pos_payments` table, clears the settings of the MIA POS payment methods and disables them, so the orders in progress lose their MIA POS payment and can no longer be paid by it.
-2. Version 1.0.1 adds the language variables `mia_pos.text_payment_processing` and `mia_pos.error_order_busy`. Copying the files does not add them: until you add them in **Administration** > **Languages** > **Translations**, the messages show in English in every language. The EN, RO and RU texts are in `app/addons/mia_pos/database/data.sql`.
+2. Version 1.0.1 adds the language variables `mia_pos.text_payment_processing`, `mia_pos.error_order_busy` and `mia_pos.error_payment_start`. Copying the files does not add them: until you add them in **Administration** > **Languages** > **Translations**, the messages show in English in every language. The EN, RO and RU texts are in `app/addons/mia_pos/database/data.sql`.
 
 ## Settings
 1. **Merchant ID**: Your unique MIA POS merchant identifier.
@@ -64,7 +64,7 @@ Callbacks refused before the signature check can come from anyone, so they are w
 - If the buyer started the payment twice and paid the earlier QR, that payment pays the order while the order still waits for payment.
 - A confirmed payment that cannot be applied (the order is closed, the amount differs, or another payment already paid the order: a possible double payment) leaves the order unchanged and gets a note for the staff, "received but not applied - check manually", added once.
 - Refusals of callbacks with a valid signature (unknown order, another payment method, no MIA POS payment) and payments that cannot be applied are always logged as errors, in the event log and in the PHP error log.
-- The buyer sees a fixed error text when a payment cannot be started; the API error details go to the log only.
+- The buyer sees a fixed error text when a payment cannot be started; the details of the error (of the API, the database or PHP) go to the log only.
 - API requests time out after 10 seconds. The MIA POS public key is cached; after a failed fetch it is not fetched again for 60 seconds.
 - A successful callback is decided under the order lock, from the order as it is at that moment. The MIA POS payment that pays an order is recorded in the order's payment information (transaction ID) before the order is marked paid, so a second payment of the same order is always recognised, also while the first one is still being applied.
 - A confirmed payment for an order that is already paid without a recorded MIA POS payment (marked paid by hand, by another payment method, or before this version) also gets the staff note and an error in the log: a possible double payment.

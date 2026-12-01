@@ -28,6 +28,9 @@ defined('MIA_POS_PAID_BY_KEY') || define('MIA_POS_PAID_BY_KEY', 'transaction_id'
 // Callbacks whose signature is not verified yet can be sent by anybody: they reach the shop's database log
 // only when this is set to true (in config.local.php, for example) to look into a problem.
 defined('MIA_POS_DEBUG') || define('MIA_POS_DEBUG', false);
+// Code of an error of the payment start whose message is a text of the add-on, shown to the buyer as it is.
+// The buyer gets one fixed text for any other error.
+defined('MIA_POS_BUYER_ERROR') || define('MIA_POS_BUYER_ERROR', 7710301);
 
 if (defined('PAYMENT_NOTIFICATION')) {
     $order_id = !empty($_REQUEST['orderId']) ? (int)$_REQUEST['orderId'] : 0;
@@ -50,24 +53,24 @@ function processPaymentRequest($order_info, $processor_data)
     try {
         // Validate order information
         if (!$order_info) {
-            throw new Exception(__('mia_pos.error_no_order'));
+            throw miaBuyerError(__('mia_pos.error_no_order'));
         }
 
         // Validate module configuration
         if (empty($processor_data['processor_params']['merchant_id']) ||
             empty($processor_data['processor_params']['terminal_id'])) {
-            throw new Exception(__('mia_pos.error_configuration'));
+            throw miaBuyerError(__('mia_pos.error_configuration'));
         }
 
         // A new payment only for an order that is new or still waits for payment. A paid, shipped or
         // cancelled order would be set back to pending.
         if (!isOrderPayableByMia($order_info, $processor_data['processor_params'])) {
-            throw new Exception(__('mia_pos.error_invalid_session'));
+            throw miaBuyerError(__('mia_pos.error_invalid_session'));
         }
 
         // Validate currency
         if ($order_info['secondary_currency'] !== 'MDL') {
-            throw new Exception(__('mia_pos.error_currency_not_supported'));
+            throw miaBuyerError(__('mia_pos.error_currency_not_supported'));
         }
 
         // Random per-order token for the success and fail URLs: the buyer's return must carry it
@@ -110,25 +113,25 @@ function processPaymentRequest($order_info, $processor_data)
             $response = $sdk->createPayment($payment_data);
         } catch (Exception $e) {
             miaLogError("[MIA POS] Payment for order ID $order_id could not be created: " . miaLogText($e->getMessage()));
-            throw new Exception(__('mia_pos.error_invalid_response'));
+            throw miaBuyerError(__('mia_pos.error_invalid_response'));
         }
 
         // Validate SDK response
         if (!isset($response['paymentId']) || !isset($response['checkoutPage'])) {
-            throw new Exception(__('mia_pos.error_invalid_response'));
+            throw miaBuyerError(__('mia_pos.error_invalid_response'));
         }
 
         // A callback of an earlier payment may have paid the order meanwhile: the order is read again under its
         // lock, and the new payment is saved and the order set to pending only while it is still payable.
         if (!miaLockOrder($order_id)) {
             // Another request (a callback, the buyer's return) is updating the order: the buyer may retry.
-            throw new Exception(miaText('mia_pos.error_order_busy'));
+            throw miaBuyerError(miaText('mia_pos.error_order_busy'));
         }
         try {
             $current = fn_get_order_info($order_id);
             if (empty($current) || !isOrderPayableByMia($current, $processor_data['processor_params'])) {
                 logEvent("[MIA POS] Order ID $order_id no longer waits for payment, new payment {$response['paymentId']} not used", 'error');
-                throw new Exception(__('mia_pos.error_invalid_session'));
+                throw miaBuyerError(__('mia_pos.error_invalid_session'));
             }
 
             updateOrderInfoByCreatedMiaPay($order_id, $response['paymentId'], $salt);
@@ -156,17 +159,31 @@ function processPaymentRequest($order_info, $processor_data)
         // Redirect the user to the payment page
         header('Location: ' . $response['checkoutPage']);
         exit;
-    } catch (Exception $e) {
-        // Log the error
-        logEvent('[MIA POS] Payment error: ' . $e->getMessage() . ', orderId: ' . $order_info['order_id']);
+    } catch (Throwable $e) {
+        // The buyer gets only texts of the add-on. Any other error (of the database, whose text holds the SQL
+        // query, or a PHP error) goes to the log only.
+        $order_id = is_array($order_info) && isset($order_info['order_id']) ? (int)$order_info['order_id'] : 0;
+        if ($e instanceof Exception && $e->getCode() === MIA_POS_BUYER_ERROR) {
+            $error_message = $e->getMessage();
+            logEvent('[MIA POS] Payment error: ' . $error_message . ', orderId: ' . $order_id);
+        } else {
+            $error_message = miaText('mia_pos.error_payment_start');
+            miaLogError("[MIA POS] Payment for order ID $order_id could not be started: " . miaLogText($e->getMessage()));
+        }
 
-        // Notify the admin about the error
-        $failed_message = __('mia_pos.payment_failed_note', ['[error]' => $e->getMessage()]);
+        // Show the error to the buyer
+        $failed_message = __('mia_pos.payment_failed_note', ['[error]' => $error_message]);
         fn_set_notification(NotificationSeverity::ERROR, __('error'), $failed_message);
 
         // Redirect the customer back to the checkout page
         fn_redirect(fn_url('checkout.checkout'));
     }
+}
+
+/** An error of the payment start whose message, a text of the add-on, is shown to the buyer as it is. */
+function miaBuyerError($text)
+{
+    return new Exception($text, MIA_POS_BUYER_ERROR);
 }
 
 /**
@@ -944,14 +961,15 @@ function miaRefuseSignedCallback($order_id, $pay_id, $status, $reason, $code, $b
 }
 
 /**
- * Logs an error whatever the shop's log settings: in the CS-Cart log and in the PHP error log. The line can
- * hold values from a callback (a payment id, a status): in the PHP error log, one line per entry, control
- * characters are replaced, so a value cannot start a forged entry.
+ * Logs an error whatever the shop's log settings: in the PHP error log and in the CS-Cart log, in this order,
+ * so the line is kept when the database log fails too. The line can hold values from a callback (a payment
+ * id, a status): in the PHP error log, one line per entry, control characters are replaced, so a value cannot
+ * start a forged entry.
  */
 function miaLogError($line)
 {
-    logEvent($line, 'error');
     error_log(miaLogText($line));
+    logEvent($line, 'error');
 }
 
 /** Ends the request with the HTTP code and body. */
@@ -978,6 +996,7 @@ function miaText($message_key)
     $fallback = [
         'mia_pos.text_payment_processing' => 'Your payment is being processed. The order status will be updated shortly.',
         'mia_pos.error_order_busy' => 'The order is being updated right now. Please try again in a minute.',
+        'mia_pos.error_payment_start' => 'The payment could not be started. Please try again or choose another payment method.',
     ];
     $text = __($message_key);
     if (isset($fallback[$message_key]) && ($text === '' || $text === $message_key || $text === '_' . $message_key)) {

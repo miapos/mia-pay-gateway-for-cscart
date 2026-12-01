@@ -32,7 +32,7 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 
 ## Actualizarea de la versiunea 1.0
 1. Copiați doar dosarele `app/` și `design/` din arhiva nouă peste cele instalate, păstrând căile lor. Nu copiați fișierele README și dosarul `var/` din arhivă în rădăcina web a magazinului: fișierele README ar putea fi citite de oricine, iar modulul folosește fișierele `var/langs` doar la instalare. **Nu** dezinstalați și nu reinstalați modulul: dezinstalarea șterge tabelul `mia_pos_payments`, golește setările metodelor de plată MIA POS și le dezactivează, astfel comenzile în curs își pierd plata MIA POS și nu mai pot fi achitate prin ea.
-2. Versiunea 1.0.1 adaugă variabilele de limbă `mia_pos.text_payment_processing` și `mia_pos.error_order_busy`. Copierea fișierelor nu le adaugă: până când le adăugați în **Administrare** > **Limbi** > **Traduceri**, mesajele apar în engleză în toate limbile. Textele EN, RO și RU sunt în `app/addons/mia_pos/database/data.sql`.
+2. Versiunea 1.0.1 adaugă variabilele de limbă `mia_pos.text_payment_processing`, `mia_pos.error_order_busy` și `mia_pos.error_payment_start`. Copierea fișierelor nu le adaugă: până când le adăugați în **Administrare** > **Limbi** > **Traduceri**, mesajele apar în engleză în toate limbile. Textele EN, RO și RU sunt în `app/addons/mia_pos/database/data.sql`.
 
 ## Setări
 1. **Merchant ID**: Identificatorul unic MIA POS.
@@ -64,7 +64,7 @@ Callback-urile refuzate înainte de verificarea semnăturii pot veni de la orici
 - Dacă cumpărătorul a pornit plata de două ori și a achitat codul QR anterior, acea plată achită comanda cât timp comanda încă așteaptă plata.
 - O plată confirmată care nu poate fi aplicată (comanda este închisă, suma diferă sau comanda este deja achitată cu altă plată: o posibilă plată dublă) lasă comanda neschimbată și primește o notă pentru personal, „received but not applied - check manually”, adăugată o singură dată.
 - Refuzurile callback-urilor cu semnătură validă (comandă necunoscută, altă metodă de plată, fără plată MIA POS) și plățile care nu pot fi aplicate se scriu mereu în log ca erori, în jurnalul de evenimente și în logul de erori PHP.
-- Când o plată nu poate fi pornită, cumpărătorul vede un text fix de eroare; detaliile erorii API ajung doar în log.
+- Când o plată nu poate fi pornită, cumpărătorul vede un text fix de eroare; detaliile erorii (API, baza de date sau PHP) ajung doar în log.
 - Cererile către API expiră după 10 secunde. Cheia publică MIA POS este păstrată în cache; după o obținere eșuată nu este cerută din nou timp de 60 de secunde.
 - Un callback de succes este decis sub blocarea comenzii, după comanda așa cum este în acel moment. Plata MIA POS care achită o comandă se înregistrează în informațiile de plată ale comenzii (ID-ul tranzacției) înainte ca comanda să fie marcată achitată, astfel o a doua plată a aceleiași comenzi este recunoscută mereu, chiar și cât timp prima se aplică încă.
 - O plată confirmată pentru o comandă deja achitată fără o plată MIA POS înregistrată (marcată achitată manual, prin altă metodă de plată sau înainte de această versiune) primește și ea nota pentru personal și o eroare în log: o posibilă plată dublă.
