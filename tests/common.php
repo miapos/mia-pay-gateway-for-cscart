@@ -234,6 +234,10 @@ function h_cases()
         }
         $c[$name] = array($s, $result, null, array(400, 'pending', array()));
     }
+    // Control of the terminal case: a shop whose terminal is the same value with '-' instead of ';' pays the callback.
+    $t = str_replace(';', '-', $c['semicolon_in_terminalId'][1]['terminalId']);
+    $s = $base; $s['terminal'] = $t; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 150.75, $t, 5));
+    $c['genuine_success_shop_terminal_with_dash'] = array($s, array('terminalId' => $t) + $swift, null, array(200, 'paid', array(H_P_VIC)));
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'PENDING', 150.75, H_T_VIC, 5));
     $c['api_not_finished_yet'] = array($s, $vic, null, array(503, 'pending', array(H_P_VIC)));
     $s = $base; $a = h_api(H_P_VIC, 'SUCCESS', 150.75, H_T_VIC, 5); unset($a['status']); $s['api'] = array(H_P_VIC => $a);
