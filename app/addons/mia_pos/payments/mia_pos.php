@@ -19,6 +19,18 @@ defined('MIA_POS_PUBLIC_KEY_TTL') || define('MIA_POS_PUBLIC_KEY_TTL', 86400);
 // A cached key younger than this is not fetched again when a signature does not match it, so forged
 // callbacks cannot make the shop call the API on every request.
 defined('MIA_POS_PUBLIC_KEY_MIN_AGE') || define('MIA_POS_PUBLIC_KEY_MIN_AGE', 300);
+// Seconds after a failed key fetch before the key is fetched again, so a flood of callbacks while the key
+// is not cached does not turn into a flood of API calls.
+defined('MIA_POS_PUBLIC_KEY_RETRY_SECONDS') || define('MIA_POS_PUBLIC_KEY_RETRY_SECONDS', 60);
+// The key of the order's payment information that holds the MIA POS payment that paid the order: the key
+// CS-Cart payment processors keep the paying transaction under.
+defined('MIA_POS_PAID_BY_KEY') || define('MIA_POS_PAID_BY_KEY', 'transaction_id');
+// Callbacks whose signature is not verified yet can be sent by anybody: they reach the shop's database log
+// only when this is set to true (in config.local.php, for example) to look into a problem.
+defined('MIA_POS_DEBUG') || define('MIA_POS_DEBUG', false);
+// Code of an error of the payment start whose message is a text of the add-on, shown to the buyer as it is.
+// The buyer gets one fixed text for any other error.
+defined('MIA_POS_BUYER_ERROR') || define('MIA_POS_BUYER_ERROR', 7710301);
 
 if (defined('PAYMENT_NOTIFICATION')) {
     $order_id = !empty($_REQUEST['orderId']) ? (int)$_REQUEST['orderId'] : 0;
@@ -38,27 +50,29 @@ if (defined('PAYMENT_NOTIFICATION')) {
 
 function processPaymentRequest($order_info, $processor_data)
 {
+    // The return token of the payment being started, left out of every text logged here.
+    $salt = '';
     try {
         // Validate order information
         if (!$order_info) {
-            throw new Exception(__('mia_pos.error_no_order'));
+            throw miaBuyerError(__('mia_pos.error_no_order'));
         }
 
         // Validate module configuration
         if (empty($processor_data['processor_params']['merchant_id']) ||
             empty($processor_data['processor_params']['terminal_id'])) {
-            throw new Exception(__('mia_pos.error_configuration'));
+            throw miaBuyerError(__('mia_pos.error_configuration'));
         }
 
         // A new payment only for an order that is new or still waits for payment. A paid, shipped or
         // cancelled order would be set back to pending.
         if (!isOrderPayableByMia($order_info, $processor_data['processor_params'])) {
-            throw new Exception(__('mia_pos.error_invalid_session'));
+            throw miaBuyerError(__('mia_pos.error_invalid_session'));
         }
 
         // Validate currency
         if ($order_info['secondary_currency'] !== 'MDL') {
-            throw new Exception(__('mia_pos.error_currency_not_supported'));
+            throw miaBuyerError(__('mia_pos.error_currency_not_supported'));
         }
 
         // Random per-order token for the success and fail URLs: the buyer's return must carry it
@@ -90,58 +104,94 @@ function processPaymentRequest($order_info, $processor_data)
             JSON_PRETTY_PRINT
         ));
 
-        // Create payment via SDK
-        $sdk = MiaPosSdk::getInstance(
-            $processor_data['processor_params']['base_url'],
-            $processor_data['processor_params']['merchant_id'],
-            $processor_data['processor_params']['secret_key']);
+        // Create payment via SDK. Its error text can hold the API URL or answer: it goes to the log only, the
+        // buyer gets a fixed text.
+        try {
+            $sdk = MiaPosSdk::getInstance(
+                $processor_data['processor_params']['base_url'],
+                $processor_data['processor_params']['merchant_id'],
+                $processor_data['processor_params']['secret_key']);
 
-        $response = $sdk->createPayment($payment_data);
+            $response = $sdk->createPayment($payment_data);
+        } catch (Exception $e) {
+            miaLogError("[MIA POS] Payment for order ID $order_id could not be created: " . miaLogText(miaHideToken(miaStripStatement($e->getMessage()), $salt)));
+            throw miaBuyerError(__('mia_pos.error_invalid_response'));
+        }
 
         // Validate SDK response
         if (!isset($response['paymentId']) || !isset($response['checkoutPage'])) {
-            throw new Exception(__('mia_pos.error_invalid_response'));
+            throw miaBuyerError(__('mia_pos.error_invalid_response'));
         }
 
-        updateOrderInfoByCreatedMiaPay($order_id, $response['paymentId'], $salt);
+        // A callback of an earlier payment may have paid the order meanwhile: the order is read again under its
+        // lock, and the new payment is saved and the order set to pending only while it is still payable.
+        if (!miaLockOrder($order_id)) {
+            // Another request (a callback, the buyer's return) is updating the order: the buyer may retry.
+            throw miaBuyerError(miaText('mia_pos.error_order_busy'));
+        }
+        try {
+            $current = fn_get_order_info($order_id);
+            if (empty($current) || !isOrderPayableByMia($current, $processor_data['processor_params'])) {
+                logEvent("[MIA POS] Order ID $order_id no longer waits for payment, new payment {$response['paymentId']} not used", 'error');
+                throw miaBuyerError(__('mia_pos.error_invalid_session'));
+            }
 
-        list($carts) = fn_get_carts(array(
-            'user_id' => $order_info['user_id']
-        ));
-        $cart = reset($carts);
-        $cart['products'] = fn_get_cart_products($cart['user_id'], $payment_data);
-        fn_extract_cart_content($cart, $order_info['user_id']);
+            updateOrderInfoByCreatedMiaPay($order_id, $response['paymentId'], $salt);
 
-        fn_update_order($cart, $order_id);
+            // The order is not rebuilt from a cart: CS-Cart placed it already, and the payment was created for
+            // its total.
 
-        // Change order status to "Pending Payment"
-        fn_change_order_status(
-            (int)$order_id,
-            $processor_data['processor_params']['pending_status_id'],
-            $order_info['status'],
-            fn_get_notification_rules(['notify_user' => true])
-        );
+            // Change order status to "Pending Payment"
+            fn_change_order_status(
+                (int)$order_id,
+                $processor_data['processor_params']['pending_status_id'],
+                $current['status'],
+                fn_get_notification_rules(['notify_user' => true])
+            );
+        } finally {
+            miaUnlockOrder($order_id);
+        }
 
         // Log successful payment initialization
         logEvent(
             '[MIA POS] Payment initiated successfully. Payment ID: ' . $response['paymentId'] . ', orderId: ' . $order_id,
-            'Redirecting to: ' . $response['checkoutPage']
+            miaHideToken('Redirecting to: ' . $response['checkoutPage'], $salt)
         );
 
         // Redirect the user to the payment page
         header('Location: ' . $response['checkoutPage']);
         exit;
-    } catch (Exception $e) {
-        // Log the error
-        logEvent('[MIA POS] Payment error: ' . $e->getMessage() . ', orderId: ' . $order_info['order_id']);
+    } catch (Throwable $e) {
+        // The buyer gets only texts of the add-on. Any other error (of the database, whose text holds the SQL
+        // statement, or a PHP error) goes to the log only, without the statement, and a log that fails too does
+        // not stop the answer.
+        $order_id = is_array($order_info) && isset($order_info['order_id']) ? (int)$order_info['order_id'] : 0;
+        if ($e instanceof Exception && $e->getCode() === MIA_POS_BUYER_ERROR) {
+            miaLogSafely('[MIA POS] Payment error: ' . miaHideToken(miaStripStatement($e->getMessage()), $salt) . ', orderId: ' . $order_id, false);
+            $error_message = $e->getMessage();
+        } else {
+            miaLogSafely("[MIA POS] Payment for order ID $order_id could not be started: " . miaLogText(miaHideToken(miaStripStatement($e->getMessage()), $salt)));
+            $error_message = miaText('mia_pos.error_payment_start');
+        }
 
-        // Notify the admin about the error
-        $failed_message = __('mia_pos.payment_failed_note', ['[error]' => $e->getMessage()]);
-        fn_set_notification(NotificationSeverity::ERROR, __('error'), $failed_message);
+        // Show the error to the buyer. The texts are read from the database, which may be down: the buyer then
+        // gets the message alone under an English title.
+        try {
+            $failed_message = __('mia_pos.payment_failed_note', ['[error]' => $error_message]);
+        } catch (Throwable $text_error) {
+            $failed_message = $error_message;
+        }
+        fn_set_notification(NotificationSeverity::ERROR, miaNotificationTitle(NotificationSeverity::ERROR), $failed_message);
 
         // Redirect the customer back to the checkout page
         fn_redirect(fn_url('checkout.checkout'));
     }
+}
+
+/** An error of the payment start whose message, a text of the add-on, is shown to the buyer as it is. */
+function miaBuyerError($text)
+{
+    return new Exception($text, MIA_POS_BUYER_ERROR);
 }
 
 /**
@@ -150,23 +200,48 @@ function processPaymentRequest($order_info, $processor_data)
  * paid with MIA POS that still waits for payment is changed, and only by what the MIA POS API answers for
  * the order's payment: paid when the API shows a successful payment of this shop's terminal for this order,
  * its total and MDL; failed when that payment ended without success. An API error, an answer without a
- * known status or an answer for another order, terminal or amount change nothing.
+ * known status or an answer for another order, terminal or amount change nothing. An API error, and a
+ * successful payment that did not complete the order otherwise than by not matching it, show the neutral
+ * "being processed" notice, as the token has matched and the buyer may have paid; the other answers show the
+ * verification error, a successful payment that does not match the order with a line for the shop whatever
+ * the log settings.
  */
 function processRedirectUrl($mode, $order_id, $received_salt)
 {
-    $payment_data = $order_id
-        ? db_get_row('SELECT payment_id, salt FROM ?:mia_pos_payments WHERE order_id = ?i', $order_id)
-        : [];
+    try {
+        $payment_data = $order_id
+            ? db_get_row('SELECT payment_id, salt FROM ?:mia_pos_payments WHERE order_id = ?i', $order_id)
+            : [];
+    } catch (Throwable $e) {
+        // The token cannot be checked: nothing about the order is read, the buyer gets the neutral page.
+        miaLogSafely("{$mode} URL: the token for order ID {$order_id} could not be checked: " . miaLogText(miaStripStatement($e->getMessage())));
+        $payment_data = [];
+    }
     if (!is_string($received_salt) || $received_salt === ''
         || empty($payment_data['salt']) || empty($payment_data['payment_id'])
         || !hash_equals((string)$payment_data['salt'], $received_salt)
     ) {
-        logEvent("{$mode} URL: missing or wrong token for order ID {$order_id}");
-        miaRedirectToCheckout('mia_pos.error_invalid_session');
+        // One neutral page for every token that does not match: a wrong one, one of an earlier payment of the
+        // order (the order keeps only the latest; a buyer who paid the earlier QR gets the order completed by
+        // its callback) or one for an order that does not exist. The page tells nothing about the order.
+        miaLogUnverified("{$mode} URL: missing or wrong token for order ID {$order_id}");
+        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
         return;
     }
     $pay_id = (string)$payment_data['payment_id'];
 
+    try {
+        processVerifiedReturn($mode, $order_id, $pay_id);
+    } catch (Throwable $e) {
+        miaReturnFailed($mode, $order_id, $e);
+    }
+}
+
+/**
+ * The buyer's return with a token that matches the order's current payment $pay_id: see processRedirectUrl().
+ */
+function processVerifiedReturn($mode, $order_id, $pay_id)
+{
     $order_info = fn_get_order_info($order_id);
     $methods = getMiaPaymentMethods();
     if (empty($order_info) || !isset($methods[(int)$order_info['payment_id']])) {
@@ -192,11 +267,12 @@ function processRedirectUrl($mode, $order_id, $received_salt)
         $sdk = MiaPosSdk::getInstance($params['base_url'], $params['merchant_id'], $params['secret_key']);
         $payment = $sdk->getPaymentStatus($pay_id);
     } catch (Exception $e) {
-        logEvent("{$mode} URL: status of payment {$pay_id} for order ID {$order_id} could not be checked, order not changed: " . miaLogText($e->getMessage()));
-        miaRedirectToCheckout('mia_pos.error_payment_verification');
+        miaLogError("{$mode} URL: status of payment {$pay_id} for order ID {$order_id} could not be checked, order not changed: " . miaLogText(miaStripStatement($e->getMessage())));
+        // Not an error: a buyer who has paid may pay again; the callback, retried by MIA POS, completes the order.
+        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
         return;
     }
-    logEvent("{$mode} URL - Payment status response: " . miaLogText(json_encode($payment)));
+    logEvent("{$mode} URL - Payment status response: " . miaLogText(miaPaymentSummary($payment)));
 
     $status = miaPaymentStatus($payment);
     if ($status === 'SUCCESS') {
@@ -205,14 +281,31 @@ function processRedirectUrl($mode, $order_id, $received_salt)
             fn_redirect(fn_url('checkout.complete?order_id=' . $order_id));
             return;
         }
-        if ($outcome === 'busy') {
-            // The callback is updating the order right now: not an error for the buyer.
-            logEvent("{$mode} URL: order ID {$order_id} is being updated by another request");
+        $paid_otherwise = $outcome === 'paid_by_other' || $outcome === 'paid_unmarked';
+        if ($paid_otherwise) {
+            // The order was paid meanwhile, by another payment or otherwise: a note for the staff, a neutral
+            // message for the buyer.
+            miaRecordUnappliedPayment($order_id, $pay_id, miaDoublePaymentReason($order_id));
+        }
+        if ($outcome === 'busy' || $paid_otherwise) {
+            // Not an error for the buyer: the callback is updating the order right now, or has paid it.
+            logEvent("{$mode} URL: order ID {$order_id} is being updated by another request ({$outcome})");
             miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
             return;
         }
+        if ($outcome === 'mismatch') {
+            // A successful payment for another amount, terminal, order or currency: the callback refuses it too, so
+            // the order does not complete by itself. The buyer gets the verification error and the shop, from the
+            // log whatever its settings, reconciles the payment by hand.
+            $differ = miaPaymentDifferences($payment, $pay_id, $order_id, $order_info['total'], $params['terminal_id']);
+            miaLogError("{$mode} URL: payment {$pay_id} of order ID {$order_id} is successful in MIA POS but does not match the order (differing: " . ($differ ? implode(', ', $differ) : 'unknown') . "), order not changed; the shop must check the payment");
+            miaRedirectToCheckout('mia_pos.error_payment_verification');
+            return;
+        }
         logEvent("{$mode} URL: payment {$pay_id} of order ID {$order_id} not applied ({$outcome}), order not changed", 'error');
-        miaRedirectToCheckout('mia_pos.error_payment_verification');
+        // The API shows the payment as successful: the buyer has paid. Not an error, also when the status could not
+        // be changed (an event handler blocked it, for one), so the buyer does not pay again.
+        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
         return;
     }
 
@@ -236,17 +329,40 @@ function processRedirectUrl($mode, $order_id, $received_salt)
     fn_redirect(fn_url('checkout.checkout'));
 }
 
+/**
+ * The buyer's return, with a valid token, stopped on an error: of the database (its text holds the SQL query),
+ * of a mail or of a hook. The detail goes to the log only, and the order is read again: paid, the buyer sees
+ * the order result page; otherwise, or when the order cannot be read, the answer of a token that does not
+ * match, the neutral "being processed" notice. Not an error: a buyer who has paid and reads "payment
+ * verification failed" may pay again, while the callback, retried by MIA POS, completes the order once the
+ * database is back.
+ */
+function miaReturnFailed($mode, $order_id, $e)
+{
+    miaLogSafely("{$mode} URL: the return for order ID {$order_id} failed, order left to the callback: " . miaLogText(miaStripStatement($e->getMessage())));
+    $is_paid = false;
+    try {
+        $order_info = fn_get_order_info($order_id);
+        $is_paid = !empty($order_info) && isOrderPaidForMia($order_info);
+    } catch (Throwable $read_error) {
+        miaLogSafely("{$mode} URL: order ID {$order_id} could not be read again: " . miaLogText(miaStripStatement($read_error->getMessage())));
+    }
+    if ($is_paid) {
+        fn_redirect(fn_url('checkout.complete?order_id=' . $order_id));
+        return;
+    }
+    miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
+}
+
 function processCallback($raw_post)
 {
     try {
         // Nothing of the body is logged before the signature is verified: only its length and a short hash.
-        logEvent('MIA POS callback received: ' . strlen((string)$raw_post) . ' bytes, sha256 ' . substr(hash('sha256', (string)$raw_post), 0, 12));
+        miaLogUnverified('MIA POS callback received: ' . strlen((string)$raw_post) . ' bytes, sha256 ' . substr(hash('sha256', (string)$raw_post), 0, 12));
 
         $callback_data = json_decode($raw_post, true);
         if (json_last_error() !== JSON_ERROR_NONE) {
-            logEvent("MIA POS callback JSON decode error: " . json_last_error_msg(), 'error');
-            http_response_code(400);
-            exit('Invalid JSON data');
+            miaRefuseCallback('JSON decode error: ' . json_last_error_msg());
         }
 
         // Проверка структуры данных
@@ -257,9 +373,7 @@ function processCallback($raw_post)
             $callback_data['result']['status'],
             $callback_data['result']['paymentId']
         ) || !is_array($callback_data['result'])) {
-            logEvent('MIA POS invalid callback data structure', 'error');
-            http_response_code(400);
-            exit('Invalid callback data structure');
+            miaRefuseCallback('invalid callback data structure');
         }
 
         $result = $callback_data['result'];
@@ -271,9 +385,7 @@ function processCallback($raw_post)
             ? getMiaPaymentMethods($result['terminalId'])
             : [];
         if (empty($methods)) {
-            logEvent('MIA POS callback refused: the payment is not from a terminal of this shop', 'error');
-            http_response_code(400);
-            exit('Payment does not belong to this shop');
+            miaRefuseCallback('the payment is not from a terminal of this shop');
         }
         $processor_params = reset($methods);
 
@@ -287,50 +399,57 @@ function processCallback($raw_post)
             $result_str = formSignStringByResult($result);
         } catch (InvalidArgumentException $e) {
             // The message names fields of the request: not logged before the signature is verified.
-            logEvent('MIA POS callback refused: result fields missing, not signed by MIA POS or not signable', 'error');
-            http_response_code(400);
-            exit('Invalid callback data');
+            // Logged whatever the log settings: a field MIA POS starts sending makes every callback fail here.
+            miaRefuseCallback('result fields missing, not signed by MIA POS or not signable', true);
         }
         if (!is_string($callback_data['signature']) || $callback_data['signature'] === '') {
-            http_response_code(400);
-            exit('Invalid signature');
+            miaRefuseCallback('signature missing or not a string');
         }
         try {
             $is_signature_valid = miaVerifySignature($sdk, $processor_params['base_url'], $result_str, $callback_data['signature']);
         } catch (Exception $e) {
-            logEvent('MIA POS callback: the signature could not be checked, MIA POS will retry: ' . miaLogText($e->getMessage()), 'error');
+            miaLogUnverified('MIA POS callback: the signature could not be checked, MIA POS will retry: ' . miaLogText(miaStripStatement($e->getMessage())), true);
             http_response_code(503);
             exit('Signature check failed, retry later');
         }
         if (!$is_signature_valid) {
-            logEvent('MIA POS Invalid signature for callback data', 'error');
-            http_response_code(400);
-            exit('Invalid signature');
+            miaRefuseCallback('invalid signature');
         }
 
         $order_id = (int)$result['orderId'];
         $pay_id = (string)$result['paymentId'];
-        logEvent("MIA POS callback signature is valid for order ID: $order_id, payment ID: $pay_id. Data: " . miaLogText($raw_post));
+        logEvent("MIA POS callback signature is valid for order ID: $order_id, payment ID: $pay_id. Data: " . miaLogText(miaPaymentSummary($result)));
 
         $order_info = fn_get_order_info($order_id);
         if (!$order_info) {
-            logEvent("MIA POS callback order not found for ID: $order_id", 'error');
+            miaLogError("MIA POS callback refused: order ID $order_id not found, payment ID $pay_id");
             http_response_code(404);
             exit('Order not found');
         }
 
+        $result_status = (string)$result['status'];
         if (!isset($methods[(int)$order_info['payment_id']])) {
-            logEvent("MIA POS callback refused: order ID $order_id is not paid with MIA POS on terminal {$result['terminalId']}", 'error');
-            http_response_code(400);
-            exit('Payment does not belong to this order');
+            miaRefuseSignedCallback($order_id, $pay_id, $result_status, 'order is not paid with MIA POS', 400, 'Payment does not belong to this order');
         }
-        $terminal_id = (string)$methods[(int)$order_info['payment_id']]['terminal_id'];
+        $order_params = $methods[(int)$order_info['payment_id']];
+        $terminal_id = (string)$order_params['terminal_id'];
+        // The MIA POS client was set up from the first payment method of the terminal, to check the signature
+        // before the order is looked up, and serves one set of credentials per request. The API must be asked
+        // with the credentials of the order's own payment method: another method of the same terminal with
+        // other credentials is a configuration error. MIA POS retries it, but only for about two days: a
+        // successful payment also gets a note for the staff on the order, so a paid order does not stay waiting
+        // unseen.
+        if (miaApiSettings($order_params) !== miaApiSettings($processor_params)) {
+            miaLogError("MIA POS callback: the payment methods of terminal $terminal_id have different API settings, order ID $order_id not changed, MIA POS will retry");
+            if ($result_status === 'SUCCESS') {
+                miaRecordUnappliedPayment($order_id, $pay_id, 'API settings of the payment methods differ');
+            }
+            miaRespond(500, 'Configuration error');
+        }
 
         $stored_pay_id = getStoredMiaPaymentId($order_id);
         if ($stored_pay_id === '') {
-            logEvent("MIA POS callback refused: order ID $order_id has no MIA POS payment", 'error');
-            http_response_code(400);
-            exit('Order has no MIA POS payment');
+            miaRefuseSignedCallback($order_id, $pay_id, $result_status, 'order has no MIA POS payment', 400, 'Order has no MIA POS payment');
         }
 
         // A callback for another payment than the one saved for the order: the buyer may have started
@@ -339,20 +458,9 @@ function processCallback($raw_post)
             handleOtherMiaPayment($sdk, $order_id, $pay_id, (string)$result['status'], $stored_pay_id, $terminal_id);
         }
 
-        $current_order_status = $order_info['status'];
-        $result_status = (string)$result['status'];
-
-        if (!isOrderAwaitingMiaPayment($order_info)) {
-            // A successful payment for an order that is closed (cancelled, for example) and not paid: once the
-            // API confirms it, the staff get a note to check it; the order status is not changed.
-            if ($result_status === 'SUCCESS' && !isOrderPaidForMia($order_info)) {
-                confirmAndCompleteMiaPayment($sdk, $order_id, $stored_pay_id, $terminal_id);
-            }
-            logEvent("MIA POS callback order $order_id is already in a final state [$current_order_status]. Ignoring callback for status $result_status.");
-            http_response_code(200);
-            exit('OK');
-        }
-
+        // The order read above only routes the callback. Whether the order is paid, closed or waiting, and by
+        // which payment it was paid, is decided under the order lock from the order as it is then: another
+        // request may be completing it right now.
         switch ($result_status) {
             case 'SUCCESS':
                 confirmAndCompleteMiaPayment($sdk, $order_id, $stored_pay_id, $terminal_id);
@@ -364,15 +472,19 @@ function processCallback($raw_post)
             case 'FAILED':
             case 'EXPIRED':
                 $target = miaPaymentFailed($result_status) ? 'failed' : 'pending';
-                if (setMiaOrderStatusByPayment($order_id, $target, $result, 'callback') === 'busy') {
+                $outcome = setMiaOrderStatusByPayment($order_id, $target, $result, 'callback');
+                if ($outcome === 'busy') {
                     logEvent("MIA POS callback: order ID $order_id is being updated by another request, MIA POS will retry");
                     http_response_code(503);
                     exit('Order is busy, retry later');
                 }
+                if ($outcome === 'not_awaiting') {
+                    logEvent("MIA POS callback: order ID $order_id does not wait for payment, callback for status $result_status ignored");
+                }
                 break;
 
             default:
-                logEvent("MIA POS callback unknown payment status received for order ID: $order_id, status: $result_status");
+                miaLogError("MIA POS callback refused: unknown payment status for order ID $order_id, payment ID $pay_id, status " . miaLogText($result_status));
                 http_response_code(400);
                 exit('Unknown payment status');
         }
@@ -381,7 +493,10 @@ function processCallback($raw_post)
         http_response_code(200);
         exit('OK');
     } catch (Throwable $e) {
-        logEvent("MIA POS callback processing error, message: " . miaLogText($e->getMessage()), 'error');
+        // Also when an error stops the request after the order was marked paid (a mail that cannot be sent,
+        // for one): the operator must see it whatever the log settings. A log that fails too does not stop
+        // the answer: MIA POS retries a 500.
+        miaLogSafely("MIA POS callback processing error, MIA POS will retry: " . miaLogText(miaStripStatement($e->getMessage())));
         http_response_code(500);
         exit('Internal server error');
     }
@@ -396,19 +511,10 @@ function processPaymentSuccess($order_id, $order_info, $payment, $source)
     $order_note = sprintf(
         "Source %s, Success mia_payment_info: %s",
         $source,
-        json_encode($payment, JSON_PRETTY_PRINT)
+        miaPaymentSummary($payment)
     );
 
     logEvent($order_note);
-
-    list($carts) = fn_get_carts(['user_id' => $order_info['user_id']]);
-    $cart = reset($carts);
-    if (!empty($cart)) {
-        $cart['products'] = fn_get_cart_products($cart['user_id'], []);
-        fn_extract_cart_content($cart, $order_info['user_id']);
-        fn_clear_cart($cart);
-        fn_save_cart_content($cart, $order_info['user_id']);
-    }
 
     $completed_status_id = $order_info['payment_method']['processor_params']['completed_status_id'];
     fn_change_order_status(
@@ -419,7 +525,25 @@ function processPaymentSuccess($order_id, $order_info, $payment, $source)
     );
 
     $updated = fn_get_order_info($order_id);
-    return !empty($updated) && $updated['status'] === $completed_status_id;
+    if (empty($updated) || $updated['status'] !== $completed_status_id) {
+        return false;
+    }
+
+    // The order is paid: the buyer's cart is emptied after the status change, so an error here leaves a paid
+    // order, not a paid buyer with an order still waiting. Only a registered buyer's: fn_get_carts() without a
+    // user lists the saved carts of every customer.
+    if (empty($order_info['user_id'])) {
+        return true;
+    }
+    list($carts) = fn_get_carts(['user_id' => $order_info['user_id']]);
+    $cart = reset($carts);
+    if (!empty($cart)) {
+        $cart['products'] = fn_get_cart_products($cart['user_id'], []);
+        fn_extract_cart_content($cart, $order_info['user_id']);
+        fn_clear_cart($cart);
+        fn_save_cart_content($cart, $order_info['user_id']);
+    }
+    return true;
 }
 
 /**
@@ -430,9 +554,10 @@ function processPaymentSuccess($order_id, $order_info, $payment, $source)
  *  - a SUCCESS callback the API does not show as finished yet, or without a status: 503, MIA POS retries;
  *  - the API shows another order or terminal, or a payment that is not SUCCESS: 200, nothing changes;
  *  - SUCCESS for the order's total in MDL, order still waiting: the payment pays the order (the buyer paid
- *    the earlier QR) and becomes the order's payment; order paid or closed already: a staff note on the
- *    order and a warning in the log for the merchant to check, 200 (503 while another request holds the
- *    order). Amount or currency differ: the same note, 200, order unchanged.
+ *    the earlier QR) and is recorded as the payment that paid it; order paid by another payment, paid with
+ *    no payment recorded or closed already: a staff note on the order and an error in the log for the
+ *    merchant to check, 200 (503 while another request holds the order); order paid by this payment (a
+ *    repeated callback): 200. Amount or currency differ: the same note, 200, order unchanged.
  * The API not answering is 503, so MIA POS retries later; an order that could not be updated is 500.
  * Always ends the request.
  */
@@ -443,7 +568,7 @@ function handleOtherMiaPayment($sdk, $order_id, $pay_id, $callback_status, $stor
     try {
         $payment = $sdk->getPaymentStatus($pay_id);
     } catch (Exception $e) {
-        logEvent("MIA POS callback: payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText($e->getMessage()), 'error');
+        miaLogError("MIA POS callback: payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText(miaStripStatement($e->getMessage())));
         miaRespond(503, 'Payment status check failed, retry later');
     }
 
@@ -454,7 +579,7 @@ function handleOtherMiaPayment($sdk, $order_id, $pay_id, $callback_status, $stor
     }
 
     if (!miaPaymentIsOfOrder($payment, $pay_id, $order_id, $terminal_id)) {
-        logEvent("MIA POS callback refused: payment $pay_id is not a payment of this shop for order ID $order_id, order not changed. API answer: " . miaLogText(json_encode($payment)), 'error');
+        miaLogError("MIA POS callback refused: payment $pay_id is not a payment of this shop for order ID $order_id, order not changed. API answer: " . miaLogText(miaPaymentSummary($payment)));
         miaRespond(200, 'OK');
     }
 
@@ -463,24 +588,12 @@ function handleOtherMiaPayment($sdk, $order_id, $pay_id, $callback_status, $stor
         miaRespond(200, 'OK');
     }
 
-    $outcome = completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, 'callback, earlier payment', true);
-    switch ($outcome) {
-        case 'paid':
-            miaRespond(200, 'OK');
-            break;
-        case 'already_paid':
-            miaRespondAfterNote(miaRecordUnappliedPayment(
-                $order_id,
-                $pay_id,
-                'order already paid by payment ' . preg_replace('/[^A-Za-z0-9-]/', '', $stored_pay_id) . ', possible double payment'
-            ));
-            break;
-        case 'not_awaiting':
-            miaRespondAfterNote(miaRecordUnappliedPayment($order_id, $pay_id, 'order does not wait for payment'));
-            break;
-        default:
-            respondToMiaCompletion($outcome, $order_id, $pay_id, $payment);
-    }
+    respondToMiaCompletion(
+        completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, 'callback, earlier payment'),
+        $order_id,
+        $pay_id,
+        $payment
+    );
 }
 
 /**
@@ -496,7 +609,7 @@ function confirmAndCompleteMiaPayment($sdk, $order_id, $pay_id, $terminal_id)
     try {
         $payment = $sdk->getPaymentStatus($pay_id);
     } catch (Exception $e) {
-        logEvent("MIA POS callback: status of payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText($e->getMessage()), 'error');
+        miaLogError("MIA POS callback: status of payment $pay_id for order ID $order_id could not be checked, MIA POS will retry: " . miaLogText(miaStripStatement($e->getMessage())));
         miaRespond(503, 'Payment status check failed, retry later');
     }
 
@@ -506,7 +619,7 @@ function confirmAndCompleteMiaPayment($sdk, $order_id, $pay_id, $terminal_id)
         miaRespond(503, 'Payment not confirmed yet, retry later');
     }
     if ($status !== 'SUCCESS') {
-        logEvent("MIA POS callback: MIA POS shows payment $pay_id of order ID $order_id as $status, order not changed", 'error');
+        miaLogError("MIA POS callback refused: MIA POS shows payment $pay_id of order ID $order_id as $status, order not changed");
         miaRespond(200, 'OK');
     }
 
@@ -526,11 +639,15 @@ function respondToMiaCompletion($outcome, $order_id, $pay_id, $payment)
         case 'already_paid':
             miaRespond(200, 'OK');
             break;
+        case 'paid_by_other':
+        case 'paid_unmarked':
+            miaRespondAfterNote(miaRecordUnappliedPayment($order_id, $pay_id, miaDoublePaymentReason($order_id)));
+            break;
         case 'not_awaiting':
             miaRespondAfterNote(miaRecordUnappliedPayment($order_id, $pay_id, 'order does not wait for payment'));
             break;
         case 'mismatch':
-            logEvent("MIA POS callback: payment $pay_id is not confirmed by MIA POS as a successful payment of order ID $order_id (terminal, order, amount or currency differ), order not changed. API answer: " . miaLogText(json_encode($payment)), 'error');
+            miaLogError("MIA POS callback: payment $pay_id is not confirmed by MIA POS as a successful payment of order ID $order_id (terminal, order, amount or currency differ), order not changed. API answer: " . miaLogText(miaPaymentSummary($payment)));
             if (miaPaymentStatus($payment) === 'SUCCESS') {
                 miaRespondAfterNote(miaRecordUnappliedPayment($order_id, $pay_id, 'terminal, order, amount or currency differ'));
             }
@@ -541,22 +658,27 @@ function respondToMiaCompletion($outcome, $order_id, $pay_id, $payment)
             miaRespond(503, 'Order is busy, retry later');
             break;
         default:
-            logEvent("MIA POS callback: order ID $order_id could not be completed by payment $pay_id, MIA POS will retry", 'error');
+            miaLogError("MIA POS callback: order ID $order_id could not be completed by payment $pay_id, MIA POS will retry");
             miaRespond(500, 'Order could not be updated');
     }
 }
 
 /**
  * Marks the order paid by a payment as the MIA POS API returned it. The order is read again under a lock on
- * the order, so two requests (two callbacks, or a callback and the buyer's return) cannot complete it twice.
+ * the order, so two requests (two callbacks, or a callback and the buyer's return) cannot complete it twice,
+ * and every decision about a paid order is taken from that read. The payment is recorded in the order's
+ * payment information as the one that paid it before the status changes, so a paid order shows its paying
+ * payment at every moment, also when an error stops the request after the status change.
  *
  * @return string 'paid' when this request completed the order; 'mismatch' when the API answer is not a
- *                successful payment of this shop's terminal for this order, its total and MDL; 'already_paid'
- *                or 'not_awaiting' when the order does not wait for payment; 'busy' when the lock was not
- *                obtained; 'update_failed' when the status could not be changed. Only 'paid' changes the order.
- *                With $save_payment_id, a 'paid' payment also becomes the order's saved payment.
+ *                successful payment of this shop's terminal for this order, its total and MDL; for an order
+ *                that is paid (isOrderPaidForMia()): 'already_paid' when this payment paid it, 'paid_by_other'
+ *                when another payment did and 'paid_unmarked' when no payment is recorded as paying it (paid
+ *                by hand, by another method or before this version); 'not_awaiting' when the order is
+ *                otherwise closed; 'busy' when the lock was not obtained; 'update_failed' when the status could
+ *                not be changed. Only 'paid' changes the order.
  */
-function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $source, $save_payment_id = false)
+function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $source)
 {
     if (!miaLockOrder($order_id)) {
         return 'busy';
@@ -569,23 +691,63 @@ function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $
         if (!miaPaymentMatchesOrder($payment, $pay_id, $order_id, $order_info['total'], $terminal_id)) {
             return 'mismatch';
         }
-        if ($order_info['status'] === $order_info['payment_method']['processor_params']['completed_status_id']) {
-            return 'already_paid';
+        $paid_by = miaPayingPaymentId($order_info);
+        if (isOrderPaidForMia($order_info)) {
+            if ($paid_by === '') {
+                return 'paid_unmarked';
+            }
+            return strtolower($paid_by) === strtolower((string)$pay_id) ? 'already_paid' : 'paid_by_other';
         }
         if (!isOrderAwaitingMiaPayment($order_info)) {
             return 'not_awaiting';
         }
-        if (!processPaymentSuccess($order_id, $order_info, $payment, $source)) {
-            return 'update_failed';
+        fn_update_order_payment_info($order_id, [MIA_POS_PAID_BY_KEY => (string)$pay_id]);
+        try {
+            $paid = processPaymentSuccess($order_id, $order_info, $payment, $source);
+        } catch (Throwable $e) {
+            miaRestorePayingPaymentId($order_id, $paid_by, $e);
+            throw $e;
         }
-        if ($save_payment_id) {
-            // The order was paid by this payment: the buyer's return must check this one, not a newer unpaid one.
-            db_query('UPDATE ?:mia_pos_payments SET payment_id = ?s WHERE order_id = ?i', $pay_id, $order_id);
+        if (!$paid) {
+            miaRestorePayingPaymentId($order_id, $paid_by);
+            return 'update_failed';
         }
         return 'paid';
     } finally {
         miaUnlockOrder($order_id);
     }
+}
+
+/**
+ * Puts back the paying payment record the order had, after a completion that did not change the status or
+ * that an error stopped before it did, while the order, read again, is still not paid. An order paid before
+ * an error (a mail that could not be sent) keeps the new record. $error is the error that stopped the
+ * completion: when putting the record back fails as well, the failure is logged and $error is the one that
+ * goes on. Without $error, the failure is thrown.
+ */
+function miaRestorePayingPaymentId($order_id, $paid_by, $error = null)
+{
+    try {
+        $current = fn_get_order_info($order_id);
+        if (!empty($current) && !isOrderPaidForMia($current)) {
+            fn_update_order_payment_info($order_id, [MIA_POS_PAID_BY_KEY => $paid_by]);
+        }
+    } catch (Throwable $restore_error) {
+        if ($error === null) {
+            throw $restore_error;
+        }
+        miaLogSafely("MIA POS: the previous paying payment of order ID $order_id could not be put back: " . miaLogText(miaStripStatement($restore_error->getMessage())));
+    }
+}
+
+/**
+ * The MIA POS payment recorded in the order's payment information as the one that paid the order, or '' when
+ * none is.
+ */
+function miaPayingPaymentId($order_info)
+{
+    $info = isset($order_info['payment_info']) && is_array($order_info['payment_info']) ? $order_info['payment_info'] : [];
+    return isset($info[MIA_POS_PAID_BY_KEY]) && is_string($info[MIA_POS_PAID_BY_KEY]) ? $info[MIA_POS_PAID_BY_KEY] : '';
 }
 
 /**
@@ -633,6 +795,35 @@ function miaPaymentMatchesOrder($payment, $pay_id, $order_id, $order_total, $ter
         && is_numeric($payment['amount'])
         && number_format((float)$payment['amount'], 2, '.', '') === number_format((float)$order_total, 2, '.', '')
         && strtoupper((string)$payment['currency']) === 'MDL';
+}
+
+/**
+ * The fields of a MIA POS API answer that miaPaymentMatchesOrder() finds different from the order (a missing
+ * field is different): names only, no values.
+ *
+ * @return string[] Of paymentId, orderId, terminalId, amount and currency.
+ */
+function miaPaymentDifferences($payment, $pay_id, $order_id, $order_total, $terminal_id)
+{
+    $payment = is_array($payment) ? $payment : [];
+    $differ = [];
+    if (!isset($payment['paymentId']) || strtolower((string)$payment['paymentId']) !== strtolower((string)$pay_id)) {
+        $differ[] = 'paymentId';
+    }
+    if (!isset($payment['orderId']) || (string)$payment['orderId'] !== (string)$order_id) {
+        $differ[] = 'orderId';
+    }
+    if (!isset($payment['terminalId']) || (string)$payment['terminalId'] !== (string)$terminal_id) {
+        $differ[] = 'terminalId';
+    }
+    if (!isset($payment['amount']) || !is_numeric($payment['amount'])
+        || number_format((float)$payment['amount'], 2, '.', '') !== number_format((float)$order_total, 2, '.', '')) {
+        $differ[] = 'amount';
+    }
+    if (!isset($payment['currency']) || strtoupper((string)$payment['currency']) !== 'MDL') {
+        $differ[] = 'currency';
+    }
+    return $differ;
 }
 
 /** The MIA POS API answer shows the payment as a payment of this shop's terminal for the order. */
@@ -700,6 +891,12 @@ function isOrderPayableByMia($order_info, $params)
     );
 }
 
+/** The settings of a MIA POS payment method that the API client is set up with. */
+function miaApiSettings($params)
+{
+    return [(string)$params['base_url'], (string)$params['merchant_id'], (string)$params['secret_key']];
+}
+
 /** The MIA POS payment id saved when the payment for the order was created, or '' when there is none. */
 function getStoredMiaPaymentId($order_id)
 {
@@ -708,18 +905,28 @@ function getStoredMiaPaymentId($order_id)
 
 /**
  * The shop's payment methods that use MIA POS, as payment method id => processor params; with a terminal
- * id, only the methods of that terminal.
+ * id, only the methods of that terminal. Anybody can send a callback with any terminal id: one query reads
+ * the stored settings of every MIA POS method, and a method whose stored settings name another terminal is
+ * not loaded. Settings that cannot be read that way are loaded and checked as before.
  */
 function getMiaPaymentMethods($terminal_id = null)
 {
     $methods = [];
-    $payment_ids = db_get_fields(
-        'SELECT p.payment_id FROM ?:payments AS p'
+    $rows = db_get_array(
+        'SELECT p.payment_id, p.processor_params FROM ?:payments AS p'
         . ' INNER JOIN ?:payment_processors AS pp ON pp.processor_id = p.processor_id'
         . ' WHERE pp.processor_script = ?s',
         'mia_pos.php'
     );
-    foreach ($payment_ids as $payment_id) {
+    foreach ($rows as $row) {
+        $payment_id = $row['payment_id'];
+        if ($terminal_id !== null && is_string($row['processor_params'])) {
+            $stored = @unserialize($row['processor_params'], ['allowed_classes' => false]);
+            if (is_array($stored) && isset($stored['terminal_id']) && is_scalar($stored['terminal_id'])
+                && (string)$stored['terminal_id'] !== (string)$terminal_id) {
+                continue;
+            }
+        }
         $data = fn_get_payment_method_data($payment_id);
         $params = isset($data['processor_params']) ? $data['processor_params'] : null;
         if (empty($params['terminal_id'])) {
@@ -756,9 +963,10 @@ function miaOrderLockName($order_id)
 /**
  * Verifies the callback signature with the MIA POS public key kept in the shop's storage. The key is fetched
  * when there is none or it is older than MIA_POS_PUBLIC_KEY_TTL, and once more when the signature does not
- * match a key older than MIA_POS_PUBLIC_KEY_MIN_AGE (MIA POS may have changed the key).
+ * match a key older than MIA_POS_PUBLIC_KEY_MIN_AGE (MIA POS may have changed the key). After a failed fetch,
+ * the key is not fetched again for MIA_POS_PUBLIC_KEY_RETRY_SECONDS.
  *
- * @throws Exception When the key cannot be fetched or parsed.
+ * @throws Exception When the key cannot be fetched or parsed, or a fetch failed a moment ago.
  */
 function miaVerifySignature($sdk, $base_url, $result_str, $signature)
 {
@@ -781,17 +989,28 @@ function miaVerifySignature($sdk, $base_url, $result_str, $signature)
         }
     }
 
-    $public_key = $sdk->getPublicKey();
-    // Throws when the key cannot be parsed, so a broken key is never kept.
-    $verified = $sdk->verifySignatureWithKey($result_str, $signature, $public_key);
+    $failed_key = $storage_key . '_failed_at';
+    if ($now - (int)fn_get_storage_data($failed_key) < MIA_POS_PUBLIC_KEY_RETRY_SECONDS) {
+        throw new Exception('the MIA POS public key could not be fetched a moment ago, not fetched again yet');
+    }
+    try {
+        $public_key = $sdk->getPublicKey();
+        // Throws when the key cannot be parsed, so a broken key is never kept.
+        $verified = $sdk->verifySignatureWithKey($result_str, $signature, $public_key);
+    } catch (Exception $e) {
+        fn_set_storage_data($failed_key, (string)$now);
+        throw $e;
+    }
     fn_set_storage_data($storage_key, json_encode(['key' => $public_key, 'fetched_at' => $now]));
     return $verified;
 }
 
 /**
  * A successful payment that MIA POS confirmed but that was not applied to the order: a note for the staff on
- * the order (not shown to the buyer, added once) and a warning that is logged whatever the log settings.
- * The note is added under the order lock, so parallel callbacks add it once.
+ * the order (not shown to the buyer, added once) and an error that is logged whatever the log settings,
+ * once with the note. The note is added under the order lock, so parallel callbacks add it once. It is
+ * added even if the order has become paid meanwhile: a note too many is safer than a double payment nobody
+ * sees.
  *
  * @return bool False when the order lock was not obtained: the note is not added yet, MIA POS should retry.
  */
@@ -803,9 +1022,7 @@ function miaRecordUnappliedPayment($order_id, $pay_id, $reason)
         $reason
     );
     if (!miaLockOrder($order_id)) {
-        $line = "$note, order ID $order_id (order busy, note not added yet, MIA POS will retry)";
-        logEvent($line, 'warning');
-        error_log($line);
+        miaLogError("$note, order ID $order_id (order busy, note not added yet, MIA POS will retry)");
         return false;
     }
     try {
@@ -816,13 +1033,21 @@ function miaRecordUnappliedPayment($order_id, $pay_id, $reason)
                 ltrim($details . "\n" . date('Y-m-d H:i:s') . ' ' . $note),
                 $order_id
             );
+            miaLogError("$note, order ID $order_id");
         }
     } finally {
         miaUnlockOrder($order_id);
     }
-    logEvent("$note, order ID $order_id", 'warning');
-    error_log("$note, order ID $order_id");
     return true;
+}
+
+/** The reason of a double payment note: the payment recorded as having paid the order, when there is one. */
+function miaDoublePaymentReason($order_id)
+{
+    $paid_by = preg_replace('/[^A-Za-z0-9-]/', '', miaPayingPaymentId(fn_get_order_info($order_id)));
+    return $paid_by === ''
+        ? 'order already marked paid, no MIA POS payment recorded as paying it, possible double payment'
+        : 'order already paid by payment ' . $paid_by . ', possible double payment';
 }
 
 /** Answers a callback after miaRecordUnappliedPayment(): 200, or 503 when the note could not be added yet. */
@@ -832,6 +1057,88 @@ function miaRespondAfterNote($recorded)
         miaRespond(200, 'OK');
     }
     miaRespond(503, 'Order is busy, retry later');
+}
+
+/**
+ * Refuses a callback before its signature is verified. Every such refusal gets the same answer, so a caller
+ * cannot tell which terminal codes belong to the shop; the reason goes to the log only (miaLogUnverified()).
+ * Ends the request.
+ */
+function miaRefuseCallback($reason, $always_log = false)
+{
+    miaLogUnverified('MIA POS callback refused: ' . $reason, $always_log);
+    miaRespond(400, 'Invalid callback');
+}
+
+/**
+ * Logs a line about a callback whose signature is not verified: anybody can send one, so it reaches the shop's
+ * database log only with MIA_POS_DEBUG. With $always, also the PHP error log, whatever the settings, for what
+ * an operator must notice (MIA POS sends a field the addon does not know, the key cannot be fetched).
+ */
+function miaLogUnverified($line, $always = false)
+{
+    if (MIA_POS_DEBUG) {
+        try {
+            logEvent($line, 'error');
+        } catch (Throwable $e) {
+            miaLogFailure($e);
+        }
+    }
+    if ($always) {
+        error_log(miaLogText($line));
+    }
+}
+
+/**
+ * Refuses a callback whose signature is valid, logged whatever the log settings. For a successful payment, the
+ * staff also get a note on the order (503 while another request holds the order, so MIA POS retries). Ends
+ * the request.
+ */
+function miaRefuseSignedCallback($order_id, $pay_id, $status, $reason, $code, $body)
+{
+    miaLogError("MIA POS callback refused: $reason, order ID $order_id, payment ID $pay_id, status " . miaLogText($status));
+    if ($status === 'SUCCESS' && !miaRecordUnappliedPayment($order_id, $pay_id, $reason)) {
+        miaRespond(503, 'Order is busy, retry later');
+    }
+    miaRespond($code, $body);
+}
+
+/**
+ * Logs an error whatever the shop's log settings: in the PHP error log and in the CS-Cart log, in this order,
+ * so the line is kept when the database log fails too. The line can hold values from a callback (a payment
+ * id, a status): in the PHP error log, one line per entry, control characters are replaced, so a value cannot
+ * start a forged entry. The SQL statement of a database error is left out (miaCutStatement()).
+ */
+function miaLogError($line)
+{
+    $line = miaCutStatement($line);
+    error_log(miaLogText($line));
+    logEvent($line, 'error');
+}
+
+/**
+ * Logs a line in a catch block that must still answer: as an error (miaLogError()) or as an event (logEvent()).
+ * When the log fails as well (the database log fails with the database), the failure goes to the PHP error
+ * log and does not escape. The SQL statement of a database error is left out of both (miaCutStatement()).
+ */
+function miaLogSafely($line, $as_error = true)
+{
+    $line = miaCutStatement($line);
+    try {
+        if ($as_error) {
+            miaLogError($line);
+        } else {
+            logEvent($line);
+        }
+    } catch (Throwable $e) {
+        miaLogFailure($e);
+    }
+}
+
+/** A log entry the CS-Cart log could not take (it fails with the database): the reason goes to the PHP error log. */
+function miaLogFailure($e)
+{
+    error_log(miaLogText('MIA POS: a log entry could not be written: ' . miaStripStatement($e->getMessage())));
 }
 
 /** Ends the request with the HTTP code and body. */
@@ -844,25 +1151,70 @@ function miaRespond($code, $body)
 /** Sends the buyer back to the checkout with a message, an error unless another severity is given. */
 function miaRedirectToCheckout($message_key, $severity = NotificationSeverity::ERROR)
 {
-    $title = $severity === NotificationSeverity::ERROR ? __('error') : __('notice');
-    fn_set_notification($severity, $title, miaText($message_key));
+    fn_set_notification($severity, miaNotificationTitle($severity), miaText($message_key));
     fn_redirect(fn_url('checkout.checkout'));
 }
 
+/** The title of a message to the buyer: "Error" or "Notice", in English when the texts cannot be read. */
+function miaNotificationTitle($severity)
+{
+    $error = $severity === NotificationSeverity::ERROR;
+    try {
+        return $error ? __('error') : __('notice');
+    } catch (Throwable $e) {
+        // The texts are read from the database, which may be down.
+        return $error ? 'Error' : 'Notice';
+    }
+}
+
 /**
- * A message of the addon. A shop that installed the addon before a message was added gets the English text
- * instead of the bare key.
+ * A message of the addon. A shop that installed the addon before a message was added, or whose database
+ * cannot be read, gets the English text instead of the bare key.
  */
 function miaText($message_key)
 {
     $fallback = [
         'mia_pos.text_payment_processing' => 'Your payment is being processed. The order status will be updated shortly.',
+        'mia_pos.error_order_busy' => 'The order is being updated right now. Please try again in a minute.',
+        'mia_pos.error_payment_start' => 'The payment could not be started. Please try again or choose another payment method.',
+        'mia_pos.error_no_order' => 'Order information is missing or invalid.',
+        'mia_pos.error_payment_verification' => 'Payment verification failed. Please contact support.',
+        'mia_pos.payment_failed' => 'Payment failed. Please try another method or contact support.',
     ];
-    $text = __($message_key);
+    try {
+        $text = __($message_key);
+    } catch (Throwable $e) {
+        // The texts are read from the database, which may be down.
+        $text = '';
+    }
     if (isset($fallback[$message_key]) && ($text === '' || $text === $message_key || $text === '_' . $message_key)) {
         return $fallback[$message_key];
     }
     return $text;
+}
+
+/**
+ * What a log keeps of a payment as MIA POS sends it (an API answer or a callback): the identifiers and the
+ * fields compared with the order, as JSON. Any data of the payer stays out.
+ */
+function miaPaymentSummary($payment)
+{
+    $summary = [];
+    foreach (['paymentId', 'orderId', 'status', 'amount', 'currency', 'terminalId'] as $field) {
+        if (is_array($payment) && array_key_exists($field, $payment)) {
+            $summary[$field] = $payment[$field];
+        }
+    }
+    return json_encode($summary);
+}
+
+/**
+ * A text with the return token of a payment replaced by "[token]": an API error can echo the success and fail
+ * URLs, which carry it, and anybody who reads the log could then return as the buyer.
+ */
+function miaHideToken($text, $token)
+{
+    return $token === '' ? (string)$text : str_ireplace($token, '[token]', (string)$text);
 }
 
 /** A received text as it may go to the log: control characters replaced, cut to a bounded length. */
@@ -872,12 +1224,39 @@ function miaLogText($text)
     return strlen($text) > MIA_POS_LOG_MAX_LENGTH ? substr($text, 0, MIA_POS_LOG_MAX_LENGTH) . '...' : $text;
 }
 
+/**
+ * A whole log line without the SQL statement of a database error, which can hold the buyer's data and the
+ * return token: CS-Cart's database errors carry the statement after "<p>", and the line is cut there. Only
+ * this cut: the line's own text may hold words such as "update", at which miaStripStatement() cuts exception
+ * texts where they are logged.
+ */
+function miaCutStatement($text)
+{
+    $text = (string)$text;
+    $pos = stripos($text, '<p>');
+    return $pos === false ? $text : rtrim(strip_tags(substr($text, 0, $pos))) . ' (SQL statement not logged)';
+}
+
+/**
+ * An exception text as it may go to the log: without the SQL statement of a database error, cut at "<p>"
+ * (miaCutStatement()) and then at its first SQL keyword, for errors in another form and for the part of a
+ * syntax error that quotes the statement; and without e-mail addresses, as a mail error names the buyer's.
+ */
+function miaStripStatement($text)
+{
+    $text = miaCutStatement($text);
+    if (preg_match('/\b(?:INSERT|UPDATE|SELECT|DELETE|REPLACE)\b/i', $text, $match, PREG_OFFSET_CAPTURE)) {
+        $text = rtrim(strip_tags(substr($text, 0, $match[0][1]))) . ' (SQL statement not logged)';
+    }
+    return preg_replace('/[^\s<>\'"]+@[^\s<>\'"]+/', '[e-mail]', $text);
+}
+
 function processPaymentFailure($order_id, $order_info, $payment, $source)
 {
     $order_note = sprintf(
         "Source %s, Fail mia_payment_info: %s",
         $source,
-        json_encode($payment, JSON_PRETTY_PRINT)
+        miaPaymentSummary($payment)
     );
 
     logEvent($order_note);
@@ -895,7 +1274,7 @@ function processPaymentPending($order_id, $order_info, $payment, $source)
     $order_note = sprintf(
         "Source %s, Pending mia_payment_info: %s",
         $source,
-        json_encode($payment, JSON_PRETTY_PRINT)
+        miaPaymentSummary($payment)
     );
 
     logEvent($order_note);

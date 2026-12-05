@@ -187,7 +187,15 @@ INSERT INTO ?:language_values (lang_code, name, value) VALUES
 
     ('en', 'mia_pos.text_payment_processing', 'Your payment is being processed. The order status will be updated shortly.'),
     ('ro', 'mia_pos.text_payment_processing', 'Plata dvs. este în curs de procesare. Statusul comenzii va fi actualizat în curând.'),
-    ('ru', 'mia_pos.text_payment_processing', 'Ваш платёж обрабатывается. Статус заказа скоро обновится.');
+    ('ru', 'mia_pos.text_payment_processing', 'Ваш платёж обрабатывается. Статус заказа скоро обновится.'),
+
+    ('en', 'mia_pos.error_order_busy', 'The order is being updated right now. Please try again in a minute.'),
+    ('ro', 'mia_pos.error_order_busy', 'Comanda este actualizată chiar acum. Vă rugăm să încercați din nou peste un minut.'),
+    ('ru', 'mia_pos.error_order_busy', 'Заказ сейчас обновляется. Пожалуйста, попробуйте снова через минуту.'),
+
+    ('en', 'mia_pos.error_payment_start', 'The payment could not be started. Please try again or choose another payment method.'),
+    ('ro', 'mia_pos.error_payment_start', 'Plata nu a putut fi inițiată. Vă rugăm să încercați din nou sau să alegeți altă metodă de plată.'),
+    ('ru', 'mia_pos.error_payment_start', 'Не удалось начать оплату. Пожалуйста, попробуйте снова или выберите другой способ оплаты.');
 
 
 CREATE TABLE IF NOT EXISTS ?:mia_pos_payments (

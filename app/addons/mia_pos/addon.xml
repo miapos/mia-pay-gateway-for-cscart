@@ -6,16 +6,19 @@
         <core_version>
             <min>4.1.1</min>
         </core_version>
+        <php_extensions>
+            <curl>
+                <supported>Y</supported>
+            </curl>
+            <json>
+                <supported>Y</supported>
+            </json>
+            <openssl>
+                <supported>Y</supported>
+            </openssl>
+        </php_extensions>
     </compatibility>
     <default_language>en</default_language>
-    <php_extensions>
-        <curl>
-            <supported>Y</supported>
-        </curl>
-        <json>
-            <supported>Y</supported>
-        </json>
-    </php_extensions>
     <priority>100</priority>
     <status>active</status>
     <has_icon>Y</has_icon>
