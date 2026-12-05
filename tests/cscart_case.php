@@ -1,8 +1,9 @@
 <?php
 // Runs one scenario through the real CS-Cart payment script with stubbed CS-Cart functions and a stubbed
 // API client: a callback (processCallback), a buyer's return (r_* cases, through the script's own entry
-// code with $mode = success), a payment start (p_* cases) or, for case __sign__, the sign strings of
-// h_sign_vectors(). Usage: php cscart_case.php <add-on tree> <case> <out json>
+// code with $mode = success), a payment start (p_* cases), for case __sign__ the sign strings of
+// h_sign_vectors(), or for case __contract__ what the add-on makes of the bodies of h_contract_bodies().
+// Usage: php cscart_case.php <add-on tree> <case> <out json>
 require __DIR__ . '/common.php';
 require __DIR__ . '/stubs/tygh_stubs.php';
 
@@ -11,13 +12,14 @@ $caseName = $argv[2];
 $outFile = $argv[3];
 
 $isSign = $caseName === '__sign__';
+$isContract = $caseName === '__contract__';
 $isRedirect = strpos($caseName, 'r_') === 0;
 $isPay = strpos($caseName, 'p_') === 0;
 if ($isPay) {
     $pc = h_pay_cases();
     $state = $pc[$caseName][0];
     $body = '';
-} elseif ($isSign) {
+} elseif ($isSign || $isContract) {
     $state = array('status' => 'pending', 'payments' => array(), 'api' => array(), 'fail_update' => false);
     $body = '';
 } elseif ($isRedirect) {
@@ -76,6 +78,12 @@ $GLOBALS['H'] = array(
     'cart_users' => array(),
     'rebuilds' => 0,
 );
+if ($isContract) {
+    // The guide's test key, as if fetched from MIA POS a moment ago: signatures are checked with it, and one that
+    // does not match does not make the add-on fetch the key again.
+    $vector = h_doc_vector();
+    $GLOBALS['H']['storage'][$keyStorage] = json_encode(array('key' => $vector['public_key'], 'fetched_at' => time()));
+}
 if (isset($state['key_failed_ago'])) {
     $GLOBALS['H']['storage'][$keyStorage . '_failed_at'] = (string)(time() - $state['key_failed_ago']);
 }
@@ -404,7 +412,7 @@ function h_marker_first($H)
 
 function h_finish()
 {
-    if ($GLOBALS['isSign']) {
+    if ($GLOBALS['isSign'] || $GLOBALS['isContract']) {
         return;
     }
     $body = ob_get_contents();
@@ -482,6 +490,28 @@ if ($isSign) {
     $out = array();
     foreach (h_sign_vectors() as $name => $result) {
         $out[$name] = formSignStringByResult($result, 5);
+    }
+    file_put_contents($outFile, json_encode($out));
+    exit(0);
+}
+if ($isContract) {
+    // For each body, read as processCallback() reads it up to the signature check: the string the add-on
+    // verifies (null when it refuses the result first) and whether the signature verifies.
+    $sdk = MiaPosSdk::getInstance('https://ecomm.invalid', 'm1', 's1');
+    $out = array();
+    foreach (h_contract_bodies() as $name => $raw) {
+        $data = json_decode($raw, true);
+        $string = null;
+        $verified = false;
+        if (is_array($data) && isset($data['result'], $data['signature']) && is_array($data['result']) && is_string($data['signature'])) {
+            try {
+                $string = formSignStringByResult($data['result']);
+                $verified = miaVerifySignature($sdk, 'https://ecomm.invalid', $string, $data['signature']);
+            } catch (InvalidArgumentException $e) {
+                $string = null;
+            }
+        }
+        $out[$name] = array('string' => $string, 'verified' => $verified, 'key_calls' => $GLOBALS['H']['key_calls']);
     }
     file_put_contents($outFile, json_encode($out));
     exit(0);
