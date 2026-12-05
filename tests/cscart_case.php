@@ -57,6 +57,8 @@ $GLOBALS['H'] = array(
     'mia_order' => !isset($state['mia_order']) || $state['mia_order'],
     'method' => $method,
     'second_method' => isset($state['method']) ? $state['method'] : null,
+    // The terminal of the shop's payment methods.
+    'terminal' => isset($state['terminal']) ? $state['terminal'] : H_T_VIC,
     'user_id' => empty($state['guest']) ? 1 : 0,
     'api_calls' => array(),
     'status_changes' => array(),
@@ -100,7 +102,7 @@ define('MIA_POS_DEBUG', !isset($state['debug']) || $state['debug']);
 function h_params($secret = 's1')
 {
     return array(
-        'merchant_id' => 'm1', 'terminal_id' => H_T_VIC, 'secret_key' => $secret,
+        'merchant_id' => 'm1', 'terminal_id' => $GLOBALS['H']['terminal'], 'secret_key' => $secret,
         'base_url' => 'https://ecomm.invalid', 'pending_status_id' => 'O',
         'completed_status_id' => 'P', 'failed_status_id' => 'F',
     );

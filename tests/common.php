@@ -220,12 +220,19 @@ function h_cases()
     $c['forgery_extra_fields'] = array($base, $f, $g, array(400, 'pending', array()));
     // forgery_semicolon_resplit is refused before the ';' check is reached (the forged result has no terminalId).
     // These cases differ from a genuine callback only by one ';' in one value, and are signed over the values
-    // joined with ';' as they come: without the ';' check the signature verifies, and most of them would pay the
-    // order or ask the API. The control case is the same genuine callback with the optional SWIFT fields.
+    // joined with ';' as they come: without the ';' check the signature verifies, and the callback pays the order,
+    // asks the API or gets another answer than the other refusals before the signature. The terminal case runs in
+    // a shop whose terminal is the changed value, so it is not refused as a foreign terminal. The amount case is
+    // also refused by the number check. The control case is the same genuine callback with the optional SWIFT fields.
     $swift = $vic + array('swiftMessageId' => 'MSG-0001', 'swiftPayerBank' => 'MICBMD2X');
     $c['genuine_success_with_swift'] = array($base, $swift, null, array(200, 'paid', array(H_P_VIC)));
     foreach (h_semicolon_cases($swift) as $name => $result) {
-        $c[$name] = array($base, $result, null, array(400, 'pending', array()));
+        $s = $base;
+        if ($result['terminalId'] !== H_T_VIC) {
+            $s['terminal'] = $result['terminalId'];
+            $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 150.75, $result['terminalId'], 5));
+        }
+        $c[$name] = array($s, $result, null, array(400, 'pending', array()));
     }
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'PENDING', 150.75, H_T_VIC, 5));
     $c['api_not_finished_yet'] = array($s, $vic, null, array(503, 'pending', array(H_P_VIC)));
