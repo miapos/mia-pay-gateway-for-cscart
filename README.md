@@ -2,7 +2,7 @@
 
 Integrate the **MIA POS** payment system into your CS-Cart store to accept online payments via QR codes and Request to Pay (RTP).
 
-Version 1.0.1
+Version 1.0.2
 
 ## Description
 
@@ -55,6 +55,11 @@ Callbacks refused before the signature check can come from anyone, so they are w
 3. Verify callback notifications for successful and failed payments.
 
 ## Changelog
+
+### 1.0.2
+- When the buyer starts the payment for the same order again (presses the pay button twice or pays from a second tab), the add-on sends MIA POS the same request, so while the earlier payment can still be paid the buyer gets that payment instead of a second one. This needs a MIA POS server that supports repeated requests; an older one creates a new payment, as before.
+- The return links carry one token per order, computed from the secret key, the terminal and the order. The links of the order's earlier payments lead to the check of its current payment; a paid earlier payment still pays the order through its callback.
+- A payment does not start without the secret key: the buyer sees "MIA POS configuration is incomplete. Please check the settings.", and MIA POS is not called.
 
 ### 1.0.1
 - An order is marked paid only after the MIA POS API confirms the payment: this shop's terminal, the order, its total and currency. An order in any paid status counts as paid.
