@@ -80,8 +80,9 @@ $GLOBALS['H'] = array(
     'order' => $isPay && isset($state['order']) ? (int)$state['order'] : 5,
     // The secret key of the payment start's settings.
     'secret' => isset($state['secret']) ? $state['secret'] : H_SECRET,
-    // Every payment of the order was saved with the order's one token (h_saved_token()).
+    // Every payment of the order was saved with the order's one token (h_saved_token()), computed with this key.
     'one_token' => !empty($state['one_token']),
+    'token_secret' => isset($state['token_secret']) ? $state['token_secret'] : H_SECRET,
     // The createPayment requests (the API client stub) and the return tokens the started payments are saved with.
     'create_payloads' => array(),
     'saved_tokens' => array(),
