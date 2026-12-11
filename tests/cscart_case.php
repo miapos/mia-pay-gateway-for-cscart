@@ -1,7 +1,7 @@
 <?php
 // Runs one scenario through the real CS-Cart payment script with stubbed CS-Cart functions and a stubbed
 // API client: a callback (processCallback), a buyer's return (r_* cases, through the script's own entry
-// code with $mode = success), a payment start (p_* cases), for case __sign__ the sign strings of
+// code with $mode = success or fail), a payment start (p_* cases), for case __sign__ the sign strings of
 // h_sign_vectors(), or for case __contract__ what the add-on makes of the bodies of h_contract_bodies().
 // Usage: php cscart_case.php <add-on tree> <case> <out json>
 require __DIR__ . '/common.php';
@@ -494,7 +494,7 @@ if ($isPay) {
 }
 if ($isRedirect) {
     $_REQUEST = $query;
-    $mode = 'success'; // the script's entry code runs processRedirectUrl
+    $mode = $state['url']; // the script's entry code runs processRedirectUrl
 } else {
     $mode = 'harness'; // no branch of the script runs on include
 }
