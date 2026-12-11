@@ -223,11 +223,12 @@ function miaReturnToken($terminal_id, $order_id, $secret_key)
  * guessed order number tells nothing. Only an order paid with MIA POS that still waits for payment is
  * changed, and only by what the MIA POS API answers for the order's payment: paid when the API shows a
  * successful payment of this shop's terminal for this order, its total and MDL; failed when that payment
- * ended without success. An API error, an answer without a known status or an answer for another order,
- * terminal or amount change nothing. An API error, and a successful payment that did not complete the order
- * otherwise than by not matching it, show the neutral "being processed" notice, as the token has matched and
- * the buyer may have paid; the other answers show the verification error, a successful payment that does not
- * match the order with a line for the shop whatever the log settings.
+ * ended without success, on the fail URL only. An API error, an answer without a known status or an answer
+ * for another order, terminal or amount change nothing. An API error, a payment that is not successful on the
+ * success URL, and a successful payment that did not complete the order otherwise than by not matching it,
+ * show the neutral "being processed" notice, as the token has matched and the buyer may have paid; the other
+ * answers show the verification error, a successful payment that does not match the order with a line for the
+ * shop whatever the log settings.
  */
 function processRedirectUrl($mode, $order_id, $received_salt)
 {
@@ -340,6 +341,14 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
     if (!miaPaymentIsOfOrder($payment, $pay_id, $order_id, $params['terminal_id'])) {
         logEvent("{$mode} URL: the API answer for payment {$pay_id} is not for order ID {$order_id}, order not changed", 'error');
         miaRedirectToCheckout('mia_pos.error_payment_verification');
+        return;
+    }
+    if ($mode === 'MIA POS success') {
+        // Back from the success page, but the payment is not successful: another payment of the order may have
+        // paid it, or the payment is not confirmed yet. The order is left to the callback, and the buyer, who may
+        // have paid, gets the neutral notice.
+        logEvent("{$mode} URL: payment {$pay_id} of order ID {$order_id} is {$status}, order not changed, left to the callback");
+        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
         return;
     }
 
