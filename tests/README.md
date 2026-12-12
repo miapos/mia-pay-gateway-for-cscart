@@ -27,7 +27,7 @@ The last line is `ALL PASSED` and the exit code is 0 when every check passes; a 
 What the stubs cannot show is checked by hand on a CS-Cart shop before a release:
 
 - `miaRedirectToCheckout()` during a full outage: with the shop's database stopped, return from a payment to the success URL and to the fail URL. The buyer is sent to the checkout with the English notice "Your payment is being processed. The order status will be updated shortly.", not an error page (with the SEO add-on, `fn_url()` may need the database too).
-- Two presses of "Pay" for one order, the second while the first payment can still be paid, with a MIA POS server that supports repeated requests: MIA POS has one payment for the order, and both presses lead to its checkout page.
+- Two presses of "Pay" for one order, the second while the first payment can still be paid, with a MIA POS server that returns the payment of a repeated request: MIA POS has one payment for the order, and both presses lead to its checkout page.
 
 ## Data
 
