@@ -57,7 +57,7 @@ Callbacks refused before the signature check can come from anyone, so they are w
 ## Changelog
 
 ### 1.0.2
-- When the buyer starts the payment for the same order again (presses the pay button twice or pays from a second tab), the add-on sends MIA POS the same request, so while the earlier payment can still be paid the buyer gets that payment instead of a second one. This needs a MIA POS server that supports repeated requests; an older one creates a new payment, as before.
+- When the buyer starts the payment for the same order again (presses the pay button twice or pays from a second tab), the add-on sends MIA POS the same request, so while the earlier payment can still be paid the buyer gets that payment instead of a second one. This needs a MIA POS server that returns the payment of a repeated request; a server without that rule creates a new payment, as before.
 - The return links carry one token per order, computed from the secret key, the terminal and the order. The links of the order's earlier payments lead to the check of its current payment; a paid earlier payment still pays the order through its callback.
 - A payment does not start without the secret key: the buyer sees "MIA POS configuration is incomplete. Please check the settings.", and MIA POS is not called.
 - A return to the success page while the payment is not confirmed yet shows "Your payment is being processed" and does not change the order: the callback updates it. The return to the fail page works as before.

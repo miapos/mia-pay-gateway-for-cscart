@@ -57,7 +57,7 @@ Callback-urile refuzate înainte de verificarea semnăturii pot veni de la orici
 ## Istoricul versiunilor
 
 ### 1.0.2
-- Când cumpărătorul pornește din nou plata aceleiași comenzi (apasă de două ori butonul de plată sau plătește dintr-o a doua filă), modulul trimite către MIA POS aceeași cerere, astfel încât, cât timp plata anterioară încă poate fi achitată, cumpărătorul primește acea plată în loc de una nouă. Pentru aceasta este nevoie de un server MIA POS care acceptă cererile repetate; unul mai vechi creează o plată nouă, ca înainte.
+- Când cumpărătorul pornește din nou plata aceleiași comenzi (apasă de două ori butonul de plată sau plătește dintr-o a doua filă), modulul trimite către MIA POS aceeași cerere, astfel încât, cât timp plata anterioară încă poate fi achitată, cumpărătorul primește acea plată în loc de una nouă. Pentru aceasta este nevoie de un server MIA POS care returnează plata unei cereri repetate; un server fără această regulă creează o plată nouă, ca înainte.
 - Linkurile de revenire poartă un singur token pe comandă, calculat din cheia secretă, terminal și comandă. Linkurile plăților anterioare ale comenzii duc la verificarea plății ei curente; o plată anterioară achitată achită în continuare comanda prin callback-ul ei.
 - Plata nu pornește fără cheia secretă: cumpărătorul vede mesajul „Configurarea MIA POS este incompletă. Verificați setările.”, iar MIA POS nu este apelat.
 - Revenirea pe pagina de succes când plata nu este încă confirmată afișează mesajul „Plata dvs. este în curs de procesare” și nu modifică comanda: o actualizează callback-ul. Revenirea pe pagina de eșec funcționează ca înainte.
