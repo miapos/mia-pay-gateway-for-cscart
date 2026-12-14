@@ -2,7 +2,7 @@
 
 Integrate the **MIA POS** payment system into your CS-Cart store to accept online payments via QR codes and Request to Pay (RTP).
 
-Version 1.0.1
+Version 1.0.2
 
 ## Description
 
@@ -47,7 +47,7 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 7. **Direct Redirect** *(optional)*: When enabled and Payment Type is QR, mobile users are automatically redirected to the banking app when the checkout page opens, without needing to tap a button manually. The page continues polling payment status in the background and redirects to the success/fail URL upon completion.
 
 ## Debug log
-Callbacks refused before the signature check can come from anyone, so they are written to the shop's event log only when `MIA_POS_DEBUG` is on. To see them while you set up the add-on, add `define('MIA_POS_DEBUG', true);` to `config.local.php`, and remove it when you are done. Callbacks with a valid signature are logged in the event log whatever this setting; refusals of them, payments that cannot be applied, a signature check that cannot run (HTTP 503) and errors while a callback is processed (HTTP 500) also go to the PHP error log; MIA POS sends such callbacks again.
+Callbacks refused before the signature check are written to the shop's event log only when `MIA_POS_DEBUG` is on. To see them while you set up the add-on, add `define('MIA_POS_DEBUG', true);` to `config.local.php`, and remove it when you are done. Callbacks with a valid signature are logged in the event log whatever this setting; refusals of them, payments that cannot be applied, a signature check that cannot run (HTTP 503) and errors while a callback is processed (HTTP 500) also go to the PHP error log; MIA POS sends such callbacks again.
 
 ## Testing
 1. Use the MIA POS test environment and credentials provided by Finergy Tech.
@@ -56,9 +56,15 @@ Callbacks refused before the signature check can come from anyone, so they are w
 
 ## Changelog
 
+### 1.0.2
+- When the buyer starts the payment for the same order again (presses the pay button twice or pays from a second tab), the add-on sends MIA POS the same request, so while the earlier payment can still be paid the buyer gets that payment instead of a second one. This needs a MIA POS server that returns the payment of a repeated request; a server without that rule creates a new payment, as before.
+- The return links carry one token per order, computed from the secret key, the terminal and the order. The links of the order's earlier payments lead to the check of its current payment; a paid earlier payment still pays the order through its callback.
+- A payment does not start without the secret key: the buyer sees "MIA POS configuration is incomplete. Please check the settings.", and MIA POS is not called.
+- A return to the success page while the payment is not confirmed yet shows "Your payment is being processed" and does not change the order: the callback updates it. The return to the fail page works as before.
+
 ### 1.0.1
 - An order is marked paid only after the MIA POS API confirms the payment: this shop's terminal, the order, its total and currency. An order in any paid status counts as paid.
-- Callbacks with a field MIA POS does not sign, a value with `;` or a missing required field are refused. Every callback refused before the signature check gets the same answer, so a caller cannot learn which orders and terminals are this shop's.
+- Callbacks with a field MIA POS does not sign, a value with `;` or a missing required field are refused. Every callback refused before the signature check gets the same answer.
 - The buyer's return to the success or fail page changes the order only by the MIA POS API answer. When the buyer returns while a callback is updating the same order, the buyer sees a neutral "Your payment is being processed" message instead of an error.
 - A new payment starts only for an order that is new or waits for payment. Starting it locks the order and re-reads it: an order paid or closed meanwhile keeps its status, and no new payment is started.
 - If the buyer started the payment twice and paid the earlier QR, that payment pays the order while the order still waits for payment.

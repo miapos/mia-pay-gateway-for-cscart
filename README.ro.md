@@ -2,7 +2,7 @@
 
 Integrați sistemul de plată **MIA POS** în magazinul dumneavoastră CS-Cart pentru a accepta plăți online prin coduri QR și cereri directe de plată (RTP).
 
-Versiunea 1.0.1
+Versiunea 1.0.2
 
 ## Descriere
 
@@ -47,7 +47,7 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 7. **Redirect Direct** *(opțional)*: Când este activat și tipul de plată este QR, utilizatorii mobili sunt redirecționați automat către aplicația bancară la deschiderea paginii de checkout, fără a fi necesară apăsarea manuală a unui buton. Pagina continuă să verifice statusul plății în fundal și redirecționează către URL-ul de succes/eșec la finalizare.
 
 ## Log de depanare
-Callback-urile refuzate înainte de verificarea semnăturii pot veni de la oricine, de aceea se scriu în jurnalul de evenimente al magazinului doar cu `MIA_POS_DEBUG` activat. Ca să le vedeți cât configurați modulul, adăugați `define('MIA_POS_DEBUG', true);` în `config.local.php` și ștergeți linia când ați terminat. Callback-urile cu semnătură validă se scriu în jurnalul de evenimente indiferent de această setare; refuzurile lor, plățile care nu pot fi aplicate, o verificare a semnăturii care nu poate rula (HTTP 503) și erorile din timpul procesării unui callback (HTTP 500) ajung și în logul de erori PHP; MIA POS retrimite astfel de callback-uri.
+Callback-urile refuzate înainte de verificarea semnăturii se scriu în jurnalul de evenimente al magazinului doar cu `MIA_POS_DEBUG` activat. Ca să le vedeți cât configurați modulul, adăugați `define('MIA_POS_DEBUG', true);` în `config.local.php` și ștergeți linia când ați terminat. Callback-urile cu semnătură validă se scriu în jurnalul de evenimente indiferent de această setare; refuzurile lor, plățile care nu pot fi aplicate, o verificare a semnăturii care nu poate rula (HTTP 503) și erorile din timpul procesării unui callback (HTTP 500) ajung și în logul de erori PHP; MIA POS retrimite astfel de callback-uri.
 
 ## Testare
 1. Utilizați mediul de test MIA POS și datele de test furnizate de Finergy Tech.
@@ -56,9 +56,15 @@ Callback-urile refuzate înainte de verificarea semnăturii pot veni de la orici
 
 ## Istoricul versiunilor
 
+### 1.0.2
+- Când cumpărătorul pornește din nou plata aceleiași comenzi (apasă de două ori butonul de plată sau plătește dintr-o a doua filă), modulul trimite către MIA POS aceeași cerere, astfel încât, cât timp plata anterioară încă poate fi achitată, cumpărătorul primește acea plată în loc de una nouă. Pentru aceasta este nevoie de un server MIA POS care returnează plata unei cereri repetate; un server fără această regulă creează o plată nouă, ca înainte.
+- Linkurile de revenire poartă un singur token pe comandă, calculat din cheia secretă, terminal și comandă. Linkurile plăților anterioare ale comenzii duc la verificarea plății ei curente; o plată anterioară achitată achită în continuare comanda prin callback-ul ei.
+- Plata nu pornește fără cheia secretă: cumpărătorul vede mesajul „Configurarea MIA POS este incompletă. Verificați setările.”, iar MIA POS nu este apelat.
+- Revenirea pe pagina de succes când plata nu este încă confirmată afișează mesajul „Plata dvs. este în curs de procesare” și nu modifică comanda: o actualizează callback-ul. Revenirea pe pagina de eșec funcționează ca înainte.
+
 ### 1.0.1
 - Comanda este marcată ca achitată doar după ce API-ul MIA POS confirmă plata: terminalul acestui magazin, comanda, suma și valuta ei. O comandă în orice status de achitare este considerată achitată.
-- Callback-urile cu un câmp pe care MIA POS nu îl semnează, cu o valoare care conține `;` sau fără un câmp obligatoriu sunt refuzate. Orice callback refuzat înainte de verificarea semnăturii primește același răspuns, ca cel care trimite cererea să nu afle ce comenzi și terminale sunt ale acestui magazin.
+- Callback-urile cu un câmp pe care MIA POS nu îl semnează, cu o valoare care conține `;` sau fără un câmp obligatoriu sunt refuzate. Orice callback refuzat înainte de verificarea semnăturii primește același răspuns.
 - Revenirea cumpărătorului pe pagina de succes sau de eșec modifică comanda doar după răspunsul API-ului MIA POS. Când cumpărătorul revine în timp ce un callback actualizează aceeași comandă, vede mesajul neutru „Plata dvs. este în curs de procesare” în loc de o eroare.
 - O plată nouă pornește doar pentru o comandă nouă sau care așteaptă plata. Pornirea ei blochează comanda și o citește din nou: o comandă achitată sau închisă între timp își păstrează statusul și nu se pornește o plată nouă.
 - Dacă cumpărătorul a pornit plata de două ori și a achitat codul QR anterior, acea plată achită comanda cât timp comanda încă așteaptă plata.

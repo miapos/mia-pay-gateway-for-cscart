@@ -1,7 +1,7 @@
 <?php
 // Runs one scenario through the real CS-Cart payment script with stubbed CS-Cart functions and a stubbed
 // API client: a callback (processCallback), a buyer's return (r_* cases, through the script's own entry
-// code with $mode = success), a payment start (p_* cases), for case __sign__ the sign strings of
+// code with $mode = success or fail), a payment start (p_* cases), for case __sign__ the sign strings of
 // h_sign_vectors(), or for case __contract__ what the add-on makes of the bodies of h_contract_bodies().
 // Usage: php cscart_case.php <add-on tree> <case> <out json>
 require __DIR__ . '/common.php';
@@ -76,6 +76,16 @@ $GLOBALS['H'] = array(
     'concurrent_payer' => isset($state['concurrent_payer']) ? $state['concurrent_payer'] : null,
     'note_lock_busy' => !empty($state['note_lock_busy']),
     'create' => isset($state['create']) ? $state['create'] : 'throw',
+    // The shop's order: 5, or the order of a payment start scenario with 'order'.
+    'order' => $isPay && isset($state['order']) ? (int)$state['order'] : 5,
+    // The secret key of the payment start's settings.
+    'secret' => isset($state['secret']) ? $state['secret'] : H_SECRET,
+    // Every payment of the order was saved with the order's one token (h_saved_token()), computed with this key.
+    'one_token' => !empty($state['one_token']),
+    'token_secret' => isset($state['token_secret']) ? $state['token_secret'] : H_SECRET,
+    // The createPayment requests (the API client stub) and the return tokens the started payments are saved with.
+    'create_payloads' => array(),
+    'saved_tokens' => array(),
     'lang_params' => array(),
     'cart_users' => array(),
     'rebuilds' => 0,
@@ -99,7 +109,7 @@ $GLOBALS['H_STATUS'] = $STATUS;
 // The add-on's debug log switch (config.local.php in a shop), on unless the scenario turns it off.
 define('MIA_POS_DEBUG', !isset($state['debug']) || $state['debug']);
 
-function h_params($secret = 's1')
+function h_params($secret = H_SECRET)
 {
     return array(
         'merchant_id' => 'm1', 'terminal_id' => $GLOBALS['H']['terminal'], 'secret_key' => $secret,
@@ -155,13 +165,13 @@ function h_outage($isLock = false)
 function fn_get_order_info($order_id)
 {
     h_outage();
-    if ((int)$order_id !== 5) {
+    if ((int)$order_id !== $GLOBALS['H']['order']) {
         return false;
     }
     $H = $GLOBALS['H'];
     $payment_id = $H['mia_order'] ? $H['method'] : 9;
     return array(
-        'order_id' => 5, 'status' => $H['status'], 'total' => '150.75', 'user_id' => $H['user_id'],
+        'order_id' => $H['order'], 'status' => $H['status'], 'total' => '150.75', 'user_id' => $H['user_id'],
         'payment_id' => $payment_id,
         'payment_method' => array('processor_params' => h_method_params($payment_id)),
         'payment_info' => $H['marker'] !== '' ? array('transaction_id' => $H['marker']) : array(),
@@ -276,7 +286,7 @@ function db_get_row($sql, $order_id)
     if ((int)$order_id !== 5 || !$p) {
         return array();
     }
-    return array('payment_id' => end($p), 'salt' => h_token(count($p) - 1));
+    return array('payment_id' => end($p), 'salt' => h_saved_token($GLOBALS['H'], count($p) - 1));
 }
 
 function fn_change_order_status($order_id, $status_to, $status_from = '', $force = array())
@@ -358,8 +368,9 @@ class H_CsDb
             $H['db_error'] = null;
             throw new Exception(h_db_error_text('plain', "HARNESS_SQL_DETAIL Duplicate entry '5' for key 'order_payment'", 1062));
         }
-        if (strpos($sql, 'INSERT INTO ?:mia_pos_payments') !== false && (int)$args[1] === 5) {
-            $GLOBALS['H']['payments'][] = $args[2];
+        if (strpos($sql, 'INSERT INTO ?:mia_pos_payments') !== false && (int)$args[1] === $H['order']) {
+            $H['payments'][] = $args[2];
+            $H['saved_tokens'][] = $args[3];
         }
     }
 }
@@ -466,6 +477,8 @@ function h_finish()
         'rebuilds' => $H['rebuilds'],
         'method_loads' => $H['method_loads'],
         'start_token' => isset($H['start_token']) ? $H['start_token'] : '',
+        'create_payloads' => $H['create_payloads'],
+        'saved_tokens' => $H['saved_tokens'],
         'error' => $err && in_array($err['type'], array(E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR), true) ? $err['message'] : null,
     )));
 }
@@ -474,14 +487,14 @@ register_shutdown_function('h_finish');
 define('AREA', 'C');
 if ($isPay) {
     // Payment start: the script runs processPaymentRequest($order_info, $processor_data) on include.
-    $order_info = fn_get_order_info(5) + array('secondary_currency' => 'MDL', 'firstname' => 'A', 'lastname' => 'B', 'phone' => '+37369000000', 'email' => 'a@example.invalid');
-    $processor_data = array('processor_params' => h_params() + array('language' => 'ro', 'payment_type' => 'qr', 'direct_redirect' => 'N'));
+    $order_info = fn_get_order_info($GLOBALS['H']['order']) + array('secondary_currency' => 'MDL', 'firstname' => 'A', 'lastname' => 'B', 'phone' => '+37369000000', 'email' => 'a@example.invalid');
+    $processor_data = array('processor_params' => h_params($GLOBALS['H']['secret']) + array('language' => 'ro', 'payment_type' => 'qr', 'direct_redirect' => 'N'));
 } else {
     define('PAYMENT_NOTIFICATION', true);
 }
 if ($isRedirect) {
     $_REQUEST = $query;
-    $mode = 'success'; // the script's entry code runs processRedirectUrl
+    $mode = $state['url']; // the script's entry code runs processRedirectUrl
 } else {
     $mode = 'harness'; // no branch of the script runs on include
 }

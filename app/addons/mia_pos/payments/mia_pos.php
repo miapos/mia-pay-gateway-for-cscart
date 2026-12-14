@@ -16,8 +16,8 @@ defined('MIA_POS_ORDER_LOCK_SECONDS') || define('MIA_POS_ORDER_LOCK_SECONDS', 10
 defined('MIA_POS_LOG_MAX_LENGTH') || define('MIA_POS_LOG_MAX_LENGTH', 2000);
 // Seconds a cached MIA POS public key is used before it is fetched again. The key is not secret.
 defined('MIA_POS_PUBLIC_KEY_TTL') || define('MIA_POS_PUBLIC_KEY_TTL', 86400);
-// A cached key younger than this is not fetched again when a signature does not match it, so forged
-// callbacks cannot make the shop call the API on every request.
+// A cached key younger than this is not fetched again when a signature does not match it, so callbacks
+// with a signature that does not match do not make the shop call the API on every request.
 defined('MIA_POS_PUBLIC_KEY_MIN_AGE') || define('MIA_POS_PUBLIC_KEY_MIN_AGE', 300);
 // Seconds after a failed key fetch before the key is fetched again, so a flood of callbacks while the key
 // is not cached does not turn into a flood of API calls.
@@ -25,8 +25,8 @@ defined('MIA_POS_PUBLIC_KEY_RETRY_SECONDS') || define('MIA_POS_PUBLIC_KEY_RETRY_
 // The key of the order's payment information that holds the MIA POS payment that paid the order: the key
 // CS-Cart payment processors keep the paying transaction under.
 defined('MIA_POS_PAID_BY_KEY') || define('MIA_POS_PAID_BY_KEY', 'transaction_id');
-// Callbacks whose signature is not verified yet can be sent by anybody: they reach the shop's database log
-// only when this is set to true (in config.local.php, for example) to look into a problem.
+// Callbacks whose signature is not verified yet reach the shop's database log only when this is set to true
+// (in config.local.php, for example) to look into a problem.
 defined('MIA_POS_DEBUG') || define('MIA_POS_DEBUG', false);
 // Code of an error of the payment start whose message is a text of the add-on, shown to the buyer as it is.
 // The buyer gets one fixed text for any other error.
@@ -50,7 +50,7 @@ if (defined('PAYMENT_NOTIFICATION')) {
 
 function processPaymentRequest($order_info, $processor_data)
 {
-    // The return token of the payment being started, left out of every text logged here.
+    // The order's return token, left out of every text logged here.
     $salt = '';
     try {
         // Validate order information
@@ -60,7 +60,8 @@ function processPaymentRequest($order_info, $processor_data)
 
         // Validate module configuration
         if (empty($processor_data['processor_params']['merchant_id']) ||
-            empty($processor_data['processor_params']['terminal_id'])) {
+            empty($processor_data['processor_params']['terminal_id']) ||
+            empty($processor_data['processor_params']['secret_key'])) {
             throw miaBuyerError(__('mia_pos.error_configuration'));
         }
 
@@ -75,9 +76,14 @@ function processPaymentRequest($order_info, $processor_data)
             throw miaBuyerError(__('mia_pos.error_currency_not_supported'));
         }
 
-        // Random per-order token for the success and fail URLs: the buyer's return must carry it
-        $salt = bin2hex(random_bytes(16));
+        // The order's one token for the success and fail URLs, which the buyer's return must carry: every
+        // payment start of the order sends MIA POS the same request
         $order_id = $order_info['order_id'];
+        $salt = miaReturnToken(
+            $processor_data['processor_params']['terminal_id'],
+            $order_id,
+            $processor_data['processor_params']['secret_key']
+        );
 
         // Prepare payment request data
         $payment_data = [
@@ -195,16 +201,34 @@ function miaBuyerError($text)
 }
 
 /**
- * The buyer's return to the success or fail URL. The token in the URL is random and saved per order; it is
- * checked before anything about the order is read, so a guessed order number tells nothing. Only an order
- * paid with MIA POS that still waits for payment is changed, and only by what the MIA POS API answers for
- * the order's payment: paid when the API shows a successful payment of this shop's terminal for this order,
- * its total and MDL; failed when that payment ended without success. An API error, an answer without a
- * known status or an answer for another order, terminal or amount change nothing. An API error, and a
- * successful payment that did not complete the order otherwise than by not matching it, show the neutral
- * "being processed" notice, as the token has matched and the buyer may have paid; the other answers show the
- * verification error, a successful payment that does not match the order with a line for the shop whatever
- * the log settings.
+ * The return token of the order's success and fail URLs: one per order, computed from the shop's secret key,
+ * the terminal and the order, so that every payment start of the order sends MIA POS the same request. It
+ * cannot be computed without the secret key.
+ *
+ * @param string     $terminal_id The terminal of the payment method.
+ * @param int|string $order_id    The order.
+ * @param string     $secret_key  The merchant's secret key.
+ * @return string 32 hexadecimal characters.
+ */
+function miaReturnToken($terminal_id, $order_id, $secret_key)
+{
+    return substr(hash_hmac('sha256', 'mia-pos-return-token|' . $terminal_id . '|' . $order_id, (string)$secret_key), 0, 32);
+}
+
+/**
+ * The buyer's return to the success or fail URL. The token in the URL is the order's one token
+ * (miaReturnToken()), saved with the order's current payment: the links of the order's earlier payments carry
+ * it too and lead to the check of its current payment, and a buyer who paid an earlier QR gets the order
+ * completed by that payment's callback. The token is checked before anything about the order is read.
+ * Only an order paid with MIA POS that still waits for payment is
+ * changed, and only by what the MIA POS API answers for the order's payment: paid when the API shows a
+ * successful payment of this shop's terminal for this order, its total and MDL; failed when that payment
+ * ended without success, on the fail URL only. An API error, an answer without a known status or an answer
+ * for another order, terminal or amount change nothing. An API error, a payment that is not successful on the
+ * success URL, and a successful payment that did not complete the order otherwise than by not matching it,
+ * show the neutral "being processed" notice, as the token has matched and the buyer may have paid; the other
+ * answers show the verification error, a successful payment that does not match the order with a line for the
+ * shop whatever the log settings.
  */
 function processRedirectUrl($mode, $order_id, $received_salt)
 {
@@ -221,9 +245,9 @@ function processRedirectUrl($mode, $order_id, $received_salt)
         || empty($payment_data['salt']) || empty($payment_data['payment_id'])
         || !hash_equals((string)$payment_data['salt'], $received_salt)
     ) {
-        // One neutral page for every token that does not match: a wrong one, one of an earlier payment of the
-        // order (the order keeps only the latest; a buyer who paid the earlier QR gets the order completed by
-        // its callback) or one for an order that does not exist. The page tells nothing about the order.
+        // One neutral page for every token that does not match: a wrong one (the link of a payment that a version
+        // before 1.0.2 started with a random token, once the order has a newer payment, for one) or one for an
+        // order that does not exist.
         miaLogUnverified("{$mode} URL: missing or wrong token for order ID {$order_id}");
         miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
         return;
@@ -319,6 +343,14 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
         miaRedirectToCheckout('mia_pos.error_payment_verification');
         return;
     }
+    if ($mode === 'MIA POS success') {
+        // Back from the success page, but the payment is not successful: another payment of the order may have
+        // paid it, or the payment is not confirmed yet. The order is left to the callback, and the buyer, who may
+        // have paid, gets the neutral notice.
+        logEvent("{$mode} URL: payment {$pay_id} of order ID {$order_id} is {$status}, order not changed, left to the callback");
+        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
+        return;
+    }
 
     if (miaPaymentFailed($status)) {
         setMiaOrderStatusByPayment($order_id, 'failed', $payment, $mode);
@@ -378,9 +410,7 @@ function processCallback($raw_post)
 
         $result = $callback_data['result'];
 
-        // MIA POS signs the callbacks of every merchant of the bank with one key, and order numbers are
-        // easy to guess: the payment must be of a terminal of this shop. This is checked before the order
-        // is looked up, so the answer tells nothing about which orders exist.
+        // The payment must be of a terminal of this shop. This is checked before the order is looked up.
         $methods = isset($result['terminalId']) && is_string($result['terminalId'])
             ? getMiaPaymentMethods($result['terminalId'])
             : [];
@@ -905,7 +935,7 @@ function getStoredMiaPaymentId($order_id)
 
 /**
  * The shop's payment methods that use MIA POS, as payment method id => processor params; with a terminal
- * id, only the methods of that terminal. Anybody can send a callback with any terminal id: one query reads
+ * id, only the methods of that terminal. For the terminal id of a callback, one query reads
  * the stored settings of every MIA POS method, and a method whose stored settings name another terminal is
  * not loaded. Settings that cannot be read that way are loaded and checked as before.
  */
@@ -1060,8 +1090,8 @@ function miaRespondAfterNote($recorded)
 }
 
 /**
- * Refuses a callback before its signature is verified. Every such refusal gets the same answer, so a caller
- * cannot tell which terminal codes belong to the shop; the reason goes to the log only (miaLogUnverified()).
+ * Refuses a callback before its signature is verified. Every such refusal gets the same answer; the reason
+ * goes to the log only (miaLogUnverified()).
  * Ends the request.
  */
 function miaRefuseCallback($reason, $always_log = false)
@@ -1071,7 +1101,7 @@ function miaRefuseCallback($reason, $always_log = false)
 }
 
 /**
- * Logs a line about a callback whose signature is not verified: anybody can send one, so it reaches the shop's
+ * Logs a line about a callback whose signature is not verified: it reaches the shop's
  * database log only with MIA_POS_DEBUG. With $always, also the PHP error log, whatever the settings, for what
  * an operator must notice (MIA POS sends a field the addon does not know, the key cannot be fetched).
  */
@@ -1106,8 +1136,8 @@ function miaRefuseSignedCallback($order_id, $pay_id, $status, $reason, $code, $b
 /**
  * Logs an error whatever the shop's log settings: in the PHP error log and in the CS-Cart log, in this order,
  * so the line is kept when the database log fails too. The line can hold values from a callback (a payment
- * id, a status): in the PHP error log, one line per entry, control characters are replaced, so a value cannot
- * start a forged entry. The SQL statement of a database error is left out (miaCutStatement()).
+ * id, a status): in the PHP error log, one line per entry, control characters are replaced, so each entry
+ * stays on one line. The SQL statement of a database error is left out (miaCutStatement()).
  */
 function miaLogError($line)
 {
@@ -1209,8 +1239,8 @@ function miaPaymentSummary($payment)
 }
 
 /**
- * A text with the return token of a payment replaced by "[token]": an API error can echo the success and fail
- * URLs, which carry it, and anybody who reads the log could then return as the buyer.
+ * A text with the return token of an order replaced by "[token]" before it is logged: an API error can echo
+ * the success and fail URLs, which carry the token.
  */
 function miaHideToken($text, $token)
 {
@@ -1334,8 +1364,7 @@ function getCleanPhoneNumber($phone)
 /**
  * Builds the string MIA POS signs: the values of the result fields sorted by name, joined with ';'.
  * Field names and the separator are not signed, so only the fields MIA POS signs are accepted and no
- * value may contain ';'; otherwise a re-split body could carry the signature of another result. The fields
- * every result carries must be present and not empty, so values cannot be moved between optional fields.
+ * value may contain ';'. The fields every result carries must be present and not empty.
  *
  * @throws InvalidArgumentException For a field MIA POS does not sign, a value that cannot be signed or a
  *                                  missing required field.
