@@ -1,7 +1,8 @@
 <?php
 // The settings of the CS-Cart payment method: the settings page (the template) does not contain the saved secret
 // key, and saving the method with an empty key field keeps it (the hook update_payment_pre, run here as CS-Cart's
-// fn_update_payment() runs it: with the sent data, before they replace the saved settings).
+// fn_update_payment() runs it: with the sent data, before they replace the saved settings). Also the CS-Cart
+// versions the add-on is for: it names no enum class of the core, and addon.xml and the READMEs agree.
 // Usage: php cscart_admin_test.php <add-on tree>
 require __DIR__ . '/stubs/tygh_stubs.php';
 class_alias('Tygh\Tygh', 'Tygh');
@@ -104,6 +105,24 @@ a_report(isset($input[0]) && strpos($input[0], 'type="password"') !== false && s
 // The text is read and printed inside that condition (the English text for a shop without it: cscart_texts_test.php).
 a_report((bool)preg_match('/\{if \$processor_params\.secret_key\}\s*\{\$secret_key_saved = __\("mia_pos\.secret_key_saved"\)\}\s*\{if [^}]*\}[^}]*\}\s*\{\/if\}\s*\{\$secret_key_saved\}\s*\{\/if\}/', $template),
     'the page tells that a key is saved');
+a_report(strpos($template, '{if $addons.mia_pos.status == "D"}') === 0, 'the page of a disabled add-on says so', strtok($template, "\n"));
+
+// The supported CS-Cart versions: the classes of Tygh\Enum differ between them, so the add-on uses the values.
+$named = array();
+foreach (array('app', 'design') as $folder) {
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($argv[1] . '/' . $folder, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (preg_match('/Tygh\\\\+Enum|\|\s*enum\b|\b(?:NotificationSeverity|ObjectStatuses)::/', (string)file_get_contents($file->getPathname()))) {
+            $named[] = $file->getFilename();
+        }
+    }
+}
+a_report($named === array(), 'no enum class of CS-Cart is needed', $named);
+$scheme = simplexml_load_file($addon . '/addon.xml');
+$oldest = (string)$scheme->compatibility->core_version->min;
+foreach (array('README.md', 'README.ro.md', 'README.ru.md') as $readme) {
+    preg_match('/CS-Cart[^*\n]*\*\*([\d.]+)\+\*\*/', (string)file_get_contents($argv[1] . '/' . $readme), $m);
+    a_report(isset($m[1]) && $m[1] === $oldest, "$readme names the oldest CS-Cart version of addon.xml", array($m, $oldest));
+}
 
 printf("settings on PHP %s: %d passed, %d failed\n", PHP_VERSION, $pass, $fail);
 exit($fail ? 1 : 0);

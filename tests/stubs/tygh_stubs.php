@@ -1,13 +1,6 @@
 <?php
-// Minimal CS-Cart classes the payment script references.
-namespace Tygh\Enum {
-    class NotificationSeverity
-    {
-        const ERROR = 'E';
-        const NOTICE = 'N';
-    }
-}
-
+// Minimal CS-Cart classes the payment script references. Classes that CS-Cart 4.7.2, the oldest supported version,
+// may not have (NotificationSeverity and ObjectStatuses of Tygh\Enum) are left out: the add-on must not need them.
 namespace Tygh\Exceptions {
     class AException extends \Exception
     {

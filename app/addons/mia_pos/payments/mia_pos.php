@@ -4,7 +4,6 @@ if (!defined('AREA')) {
     die('Access denied');
 }
 
-use Tygh\Enum\NotificationSeverity;
 use Tygh\Registry;
 use Tygh\Tygh;
 
@@ -43,6 +42,10 @@ defined('MIA_POS_BUYER_RETRY') || define('MIA_POS_BUYER_RETRY', 7710302);
 // HTTP status and the errorCode.
 defined('MIA_POS_HTTP_CONFLICT') || define('MIA_POS_HTTP_CONFLICT', 409);
 defined('MIA_POS_REQUEST_IN_PROGRESS') || define('MIA_POS_REQUEST_IN_PROGRESS', '6');
+// The types of a message to the buyer, as fn_set_notification() takes them. The core's class with their names is not
+// in every CS-Cart version the add-on supports.
+defined('MIA_POS_MESSAGE_ERROR') || define('MIA_POS_MESSAGE_ERROR', 'E');
+defined('MIA_POS_MESSAGE_NOTICE') || define('MIA_POS_MESSAGE_NOTICE', 'N');
 
 if (defined('PAYMENT_NOTIFICATION')) {
     $order_id = !empty($_REQUEST['orderId']) ? (int)$_REQUEST['orderId'] : 0;
@@ -193,7 +196,7 @@ function processPaymentRequest($order_info, $processor_data)
     } catch (Throwable $e) {
         if ($e instanceof Exception && $e->getCode() === MIA_POS_BUYER_RETRY) {
             // The attempt did not fail: a notice, without "Payment failed". The log has its line already.
-            miaRedirectToCheckout('mia_pos.error_order_busy', NotificationSeverity::NOTICE);
+            miaRedirectToCheckout('mia_pos.error_order_busy', MIA_POS_MESSAGE_NOTICE);
             return;
         }
         // The buyer gets only texts of the add-on. Any other error (of the database, whose text holds the SQL
@@ -215,7 +218,7 @@ function processPaymentRequest($order_info, $processor_data)
         } catch (Throwable $text_error) {
             $failed_message = $error_message;
         }
-        fn_set_notification(NotificationSeverity::ERROR, miaNotificationTitle(NotificationSeverity::ERROR), $failed_message);
+        fn_set_notification(MIA_POS_MESSAGE_ERROR, miaNotificationTitle(MIA_POS_MESSAGE_ERROR), $failed_message);
 
         // Redirect the customer back to the checkout page
         fn_redirect(fn_url('checkout.checkout'));
@@ -292,7 +295,7 @@ function processRedirectUrl($mode, $order_id, $received_salt)
         // before 1.0.2 started with a random token, once the order has a newer payment, for one) or one for an
         // order that does not exist.
         miaLogUnverified("{$mode} URL: missing or wrong token for order ID {$order_id}");
-        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
+        miaRedirectToCheckout('mia_pos.text_payment_processing', MIA_POS_MESSAGE_NOTICE);
         return;
     }
     $pay_id = (string)$payment_data['payment_id'];
@@ -332,7 +335,7 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
         }
         // The shop has processed the order further (shipped, cancelled): nothing is checked, so not the
         // verification error.
-        miaRedirectToCheckout('mia_pos.text_order_processed', NotificationSeverity::NOTICE);
+        miaRedirectToCheckout('mia_pos.text_order_processed', MIA_POS_MESSAGE_NOTICE);
         return;
     }
 
@@ -343,7 +346,7 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
     } catch (Exception $e) {
         miaLogError("{$mode} URL: status of payment {$pay_id} for order ID {$order_id} could not be checked, order not changed: " . miaLogText(miaStripStatement($e->getMessage())));
         // Not an error: a buyer who has paid may pay again; the callback, retried by MIA POS, completes the order.
-        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
+        miaRedirectToCheckout('mia_pos.text_payment_processing', MIA_POS_MESSAGE_NOTICE);
         return;
     }
     logEvent("{$mode} URL - Payment status response: " . miaLogText(miaPaymentSummary($payment)));
@@ -364,7 +367,7 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
         if ($outcome === 'busy' || $paid_otherwise) {
             // Not an error for the buyer: the callback is updating the order right now, or has paid it.
             logEvent("{$mode} URL: order ID {$order_id} is being updated by another request ({$outcome})");
-            miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
+            miaRedirectToCheckout('mia_pos.text_payment_processing', MIA_POS_MESSAGE_NOTICE);
             return;
         }
         if ($outcome === 'mismatch') {
@@ -379,7 +382,7 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
         logEvent("{$mode} URL: payment {$pay_id} of order ID {$order_id} not applied ({$outcome}), order not changed", 'error');
         // The API shows the payment as successful: the buyer has paid. Not an error, also when the status could not
         // be changed (an event handler blocked it, for one), so the buyer does not pay again.
-        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
+        miaRedirectToCheckout('mia_pos.text_payment_processing', MIA_POS_MESSAGE_NOTICE);
         return;
     }
 
@@ -398,7 +401,7 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
         // paid it, or the payment is not confirmed yet. The order is left to the callback, and the buyer, who may
         // have paid, gets the neutral notice.
         logEvent("{$mode} URL: payment {$pay_id} of order ID {$order_id} is {$status}, order not changed, left to the callback");
-        miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
+        miaRedirectToCheckout('mia_pos.text_payment_processing', MIA_POS_MESSAGE_NOTICE);
         return;
     }
 
@@ -436,7 +439,7 @@ function miaReturnFailed($mode, $order_id, $e)
         fn_redirect(fn_url('checkout.complete?order_id=' . $order_id));
         return;
     }
-    miaRedirectToCheckout('mia_pos.text_payment_processing', NotificationSeverity::NOTICE);
+    miaRedirectToCheckout('mia_pos.text_payment_processing', MIA_POS_MESSAGE_NOTICE);
 }
 
 function processCallback($raw_post)
@@ -1405,7 +1408,7 @@ function miaRespond($code, $body)
  * Sends the buyer back to the checkout with a message, an error unless another severity is given. The message stays
  * until the buyer closes it (K): CS-Cart takes a notice away after some seconds, and the buyer may pay again.
  */
-function miaRedirectToCheckout($message_key, $severity = NotificationSeverity::ERROR)
+function miaRedirectToCheckout($message_key, $severity = MIA_POS_MESSAGE_ERROR)
 {
     fn_set_notification($severity, miaNotificationTitle($severity), miaText($message_key), 'K');
     fn_redirect(fn_url('checkout.checkout'));
@@ -1414,7 +1417,7 @@ function miaRedirectToCheckout($message_key, $severity = NotificationSeverity::E
 /** The title of a message to the buyer: "Error" or "Notice", in English when the texts cannot be read. */
 function miaNotificationTitle($severity)
 {
-    $error = $severity === NotificationSeverity::ERROR;
+    $error = $severity === MIA_POS_MESSAGE_ERROR;
     try {
         return $error ? __('error') : __('notice');
     } catch (Throwable $e) {
