@@ -61,6 +61,7 @@ foreach ($texts as $language => $values) {
 // Where the add-on names its texts: [file, pattern].
 $uses = array(
     array($addon . '/payments/mia_pos.php', "/'(mia_pos\\.(?!php')[a-z_]+)'/"),
+    array($addon . '/func.php', "/'(mia_pos\\.(?!php'|tpl')[a-z_]+)'/"),
     array($argv[1] . '/design/backend/templates/addons/mia_pos/views/payments/components/cc_processors/mia_pos.tpl', '/__\\("(mia_pos\\.[a-z_]+)"\\)/'),
 );
 foreach ($uses as $use) {
@@ -68,7 +69,7 @@ foreach ($uses as $use) {
     $unknown = array_diff(array_unique($m[1]), array_keys($texts['en']));
     t_report($m[1] && !$unknown, 'every text of ' . basename($use[0]) . ' exists', array_values($unknown));
 }
-$template = (string)file_get_contents($uses[1][0]);
+$template = (string)file_get_contents($uses[2][0]);
 t_report(isset($texts['en']['mia_pos.secret_key_saved']) && strpos($template, '"' . $texts['en']['mia_pos.secret_key_saved'] . '"') !== false,
     'the settings page has the English text about the saved key for a shop without it');
 
