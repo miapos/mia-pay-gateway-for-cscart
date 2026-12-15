@@ -2,7 +2,7 @@
 
 Integrate the **MIA POS** payment system into your CS-Cart store to accept online payments via QR codes and Request to Pay (RTP).
 
-Version 1.0.3
+Version 1.0.4
 
 ## Description
 
@@ -19,7 +19,7 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 - MIA POS account registration with Finergy Tech.
 - CS-Cart version **4.7.2+**.
 - The MDL currency must be set up in the store (code MDL, with its rate to the primary currency); the buyer places the order in MDL.
-- The MDL rate is taken from the store settings at the moment of the request: do not change the MDL rate while there are orders waiting for a MIA POS payment, otherwise the amount will not match, and the order stays pending with a note for the staff.
+- The MDL rate is taken from the store settings when the payment is created. The payment keeps its amount in MDL, so a later change of the rate does not affect payments already started. The amount is rounded to the number of decimal places the MDL currency has in the store: keep two.
 - PHP 7.2 or higher.
 - Enabled PHP extensions: **curl**, **json**, **openssl**.
 - Active SSL certificate for secure transactions.
@@ -36,6 +36,7 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 1. Copy only the `app/` and `design/` folders of the new archive over the installed ones, keeping their paths. Do not copy the README files or the `var/` folder of the archive into the shop's web root: the README files would be readable by anyone, and the add-on uses the `var/langs` files only at installation. Do **not** uninstall and reinstall the add-on: uninstalling drops the `mia_pos_payments` table, clears the settings of the MIA POS payment methods and disables them, so the orders in progress lose their MIA POS payment and can no longer be paid by it.
 2. Version 1.0.1 adds the language variables `mia_pos.text_payment_processing`, `mia_pos.error_order_busy` and `mia_pos.error_payment_start`. Copying the files does not add them: until you add them in **Administration** > **Languages** > **Translations**, the messages show in English in every language. The EN, RO and RU texts are in `app/addons/mia_pos/database/data.sql`.
 3. A payment started on version 1.0.2 in a store whose primary currency is not MDL does not match by amount after the update to 1.0.3, and the order is not marked paid; the order gets a note for the staff. Check such orders manually and, if needed, ask the buyer to pay again. It is best to update when there are no started but unpaid MIA POS payments.
+4. Version 1.0.4 works as soon as the files are copied: the amounts of new payments are kept in the store's own storage (the `storage_data` table), and no table is changed. A payment started on an earlier version has no saved amount and is checked as in 1.0.3: against the order total converted at the MDL rate of the moment when the payment is confirmed. Until such payments are finished, do not change the MDL rate and do not disable the MDL currency.
 
 ## Settings
 1. **Merchant ID**: Your unique MIA POS merchant identifier.
@@ -58,6 +59,14 @@ Callbacks refused before the signature check are written to the shop's event log
 3. Verify callback notifications for successful and failed payments.
 
 ## Changelog
+
+### 1.0.4
+- A payment is checked against the amount in MDL it was created for, not against the order total converted again at the current rate. A change of the MDL rate, or disabling the MDL currency, after the payment was started no longer keeps a paid order waiting. The amount is saved for each payment of the order, so an earlier payment of the order is checked against its own amount.
+- If the order total has changed since the payment was started, the payment for the previous total does not complete the order, and the staff gets a note.
+- When the amount does not match, the staff note and the log say what was compared: the amount of the payment and the saved amount, the previous and the current order total, or that the store has no usable MDL rate. The log line about an order without a usable MDL amount names the reason.
+- A repeated callback for an order this payment has already paid is answered as already paid, also when the order total or the MDL rate has changed since.
+- If the amount cannot be saved when the payment is started, the payment goes on, the log gets a line, and the payment is checked as in 1.0.3. If the saved amount is damaged, the order keeps waiting and the staff gets a note; if it cannot be read, the callback is answered with an error and MIA POS repeats it.
+- Uninstalling the add-on deletes the saved amounts.
 
 ### 1.0.3
 - The MIA POS payment amount is now in MDL: when the store's primary currency is not MDL, the order total is converted with the MDL exchange rate set in the store, and the same amount is checked when the payment is confirmed.
