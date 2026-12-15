@@ -491,7 +491,13 @@ function fn_get_order_paid_statuses() { return array('O', 'P', 'C', 'B', 'A'); }
 // An installed language value comes back marked; a value the shop does not have comes back as CS-Cart shows it.
 // CS-Cart reads the values from the database.
 function __($k, $p = array()) { h_outage(); if ($p) { $GLOBALS['H']['lang_params'][] = $p; } return !empty($GLOBALS['H_LANG_MISSING']) && strpos($k, 'mia_pos.') === 0 ? '_' . $k : 'L:' . $k; }
-function fn_set_notification($type, $title, $message) { $GLOBALS['H']['notify'][] = $message; $GLOBALS['H']['notify_types'][] = $type; }
+// The state: '' (CS-Cart takes a notice away after some seconds), K (it stays until the buyer closes it).
+function fn_set_notification($type, $title, $message, $state = '')
+{
+    $GLOBALS['H']['notify'][] = $message;
+    $GLOBALS['H']['notify_types'][] = $type;
+    $GLOBALS['H']['notify_states'][] = $state;
+}
 function fn_redirect($u) { $GLOBALS['H']['redirect'] = $u; }
 function fn_url($u, $a = '') { return $u; }
 
@@ -553,6 +559,7 @@ function h_finish()
         'staff_notes' => $H['details'],
         'customer_notes' => array(),
         'notify_types' => isset($H['notify_types']) ? $H['notify_types'] : array(),
+        'notify_states' => isset($H['notify_states']) ? $H['notify_states'] : array(),
         'cache' => $cacheKey,
         'errlog' => (string)@file_get_contents($GLOBALS['H_ERRLOG']),
         'key_failed' => isset($H['storage'][$GLOBALS['H_KEY_STORAGE'] . '_failed_at']),

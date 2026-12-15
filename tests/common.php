@@ -1026,7 +1026,19 @@ function h_redirect_cases()
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'EXPIRED', 150.75, H_T_VIC, 5)); $s['status'] = 'paid';
     $c['r_api_expired_order_paid'] = array($s, array('paid', array(), 'success', null));
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'EXPIRED', 150.75, H_T_VIC, 5)); $s['status'] = 'cancelled';
-    $c['r_api_expired_order_cancelled'] = array($s, array('cancelled', array(), 'checkout', 'error_payment_verification'));
+    $c['r_api_expired_order_cancelled'] = array($s, array('cancelled', array(), 'checkout', 'text_order_processed', true));
+    // The buyer opens the link of an order the shop has processed further (shipped, cancelled): a neutral text, not
+    // the verification error. The order is not changed and the API is not asked.
+    foreach (array('shipped', 'cancelled') as $status) {
+        foreach (array('success', 'fail') as $url) {
+            $s = $base; $s['status'] = $status; $s['url'] = $url;
+            $c['r_' . $url . '_url_order_already_' . $status] = array($s,
+                array($status, array(), 'checkout', 'text_order_processed', true, array('new_rows' => 0, 'locks' => 0)));
+        }
+    }
+    // CS-Cart: an order still without a status of its own (incomplete) is not processed: the verification error.
+    $s = $base; $s['status'] = 'new';
+    $c['r_order_still_new_not_processed'] = array($s, h_cscart_only(array('new', array(), 'checkout', 'error_payment_verification', true)));
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'PENDING', 150.75, H_T_VIC, 5));
     $c['r_api_pending'] = array($s, h_unconfirmed_success_answer(H_P_VIC, 'PENDING'));
     $s['url'] = 'fail';
@@ -1102,7 +1114,7 @@ function h_redirect_cases()
     $s = $base; $s['lock'] = 'busy'; $s['lang_missing'] = true;
     $c['r_lock_busy_message_before_reinstall'] = array($s, array(
         'opencart' => array('pending', array(H_P_VIC), 'checkout', 'text_payment_processing'),
-        'cscart' => array('pending', array(H_P_VIC), 'checkout', 'Your payment is being processed. The order status will be updated shortly.'),
+        'cscart' => array('pending', array(H_P_VIC), 'checkout', 'Your payment is being processed. Please do not pay again. The order status will be updated shortly.'),
     ));
     // A reload of the fail page: no second history entry, no second mail.
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'EXPIRED', 150.75, H_T_VIC, 5)); $s['status'] = 'failed'; $s['url'] = 'fail';
@@ -1217,7 +1229,7 @@ function h_redirect_cases()
         $s = $base; $s['db_error'] = $kind; $s['debug'] = false;
         $x = array('no_text' => 'HARNESS', 'released' => true, 'marker' => '');
         $c['r_database_' . $kind . '_redirect_with_notice'] = array($s, array(
-            'cscart' => array('pending', array(H_P_VIC), 'checkout', 'Your payment is being processed. The order status will be updated shortly.', true, $x + array(
+            'cscart' => array('pending', array(H_P_VIC), 'checkout', 'Your payment is being processed. Please do not pay again. The order status will be updated shortly.', true, $x + array(
                 'redirect_url' => 'checkout.checkout', 'php_errlog' => 'the return for order ID 5 failed, order left to the callback: HARNESS_SQL_DETAIL')),
             'opencart' => array('pending', array(H_P_VIC), 'checkout', 'text_payment_processing', true, $x + array(
                 'redirect_url' => 'checkout/checkout', 'new_rows' => 0, 'log' => 'the return for order ID 5 failed, order left to the callback: Error: HARNESS_SQL_DETAIL')),
@@ -1230,7 +1242,7 @@ function h_redirect_cases()
     $s = $base; $s['db_error'] = 'down_at_token'; $s['debug'] = true;
     $x = array('no_text' => 'HARNESS', 'locks' => 0);
     $c['r_database_down_at_token_debug_on'] = array($s, array(
-        'cscart' => array('pending', array(), 'checkout', 'Your payment is being processed. The order status will be updated shortly.', true, $x + array(
+        'cscart' => array('pending', array(), 'checkout', 'Your payment is being processed. Please do not pay again. The order status will be updated shortly.', true, $x + array(
             'redirect_url' => 'checkout.checkout', 'php_errlog' => 'could not be checked: HARNESS_SQL_DETAIL')),
         'opencart' => array('pending', array(), 'checkout', 'text_payment_processing', true, $x + array(
             'redirect_url' => 'checkout/checkout', 'log' => 'could not be checked: Error: HARNESS_SQL_DETAIL')),
@@ -1315,7 +1327,9 @@ function h_redirect_expect($name, $plugin)
 /**
  * Payment start for order 5 (CS-Cart processPaymentRequest, OpenCart pay()). 'create': throw (default) | ok |
  * error_with_details (the API error text holds a URL and a marker) | error_echoing_urls (the API error text
- * holds the success and fail URLs of the request). 'order': the order the payment starts for, instead of 5.
+ * holds the success and fail URLs of the request) | in_progress (MIA POS is still processing an earlier request
+ * for the order: HTTP 409, error code 6) | other_conflict (HTTP 409, another error code) | other_status_code_6
+ * (HTTP 400, error code 6). 'order': the order the payment starts for, instead of 5.
  * 'secret': the shop's secret key, instead of H_SECRET. 'one_token': as in h_redirect_cases(). Expectation:
  * (status, createPayment calls, optional extras, see h_extras_ok()); per plugin where they differ, null for a
  * plugin the case does not apply to.
@@ -1343,7 +1357,40 @@ function h_pay_cases()
     $c['p_repay_races_callback_order_stays_paid'] = array($s, array('paid', 1, array('recorded' => false, 'no_changes' => true)));
     // The buyer is asked to try again; the order lock is not waited for a second time.
     $s = $base; $s['create'] = 'ok'; $s['lock'] = 'busy';
-    $c['p_repay_order_busy_payment_not_saved'] = array($s, array('pending', 1, array('recorded' => false, 'no_changes' => true, 'shown' => 'error_order_busy', 'locks' => 1)));
+    // On the checkout page, which shows the message. CS-Cart: a notice without "Payment failed", not an error.
+    $x = array('recorded' => false, 'no_changes' => true, 'shown' => 'error_order_busy');
+    $checkout = array('opencart' => array('redirect_url' => 'checkout/checkout'),
+        'cscart' => array('redirect_url' => 'checkout.checkout', 'notice' => true, 'no_text' => 'payment_failed_note', 'no_log' => 'Payment error'));
+    $busy = 'Payment for order ID 5 not started: another request is updating the order';
+    $c['p_repay_order_busy_payment_not_saved'] = array($s, array(
+        'opencart' => array('pending', 1, $x + $checkout['opencart'] + array('locks' => 1)),
+        'cscart' => array('pending', 1, $x + $checkout['cscart'] + array('locks' => 1, 'log' => $busy)),
+    ));
+    // "Pay" is pressed again while MIA POS still processes the first request: the buyer is asked to try again in a
+    // minute, the order history gets no failed attempt, the log a line whatever the debug setting. Only that
+    // answer: any other error is a payment that could not be created.
+    foreach (array('in_progress' => '', 'in_progress_number' => '_code_as_number') as $mode => $kind) {
+        $s = $base; $s['create'] = $mode; $s['debug'] = false;
+        $line = 'Payment for order ID 5 not started: MIA POS is still processing an earlier request';
+        $e = array();
+        foreach ($checkout as $plugin => $page) {
+            $e[$plugin] = array('pending', 1, $x + $page + array('new_rows' => 0, 'locks' => 0, 'log' => $line, 'errlog' => $line));
+        }
+        $c['p_request_in_progress' . $kind . '_try_again'] = array($s, $e);
+    }
+    // CS-Cart: the same when the shop's log fails after its first entry: the line is in the PHP error log.
+    foreach (array('request_in_progress' => array('create' => 'in_progress'), 'repay_order_busy' => array('create' => 'ok', 'lock' => 'busy')) as $kind => $change) {
+        $c['p_' . $kind . '_log_fails_try_again'] = array($change + array('debug' => false, 'log_fails' => 1) + $base, h_cscart_only(array('pending', 1,
+            $x + $checkout['cscart'] + array('php_errlog' => $kind === 'repay_order_busy' ? 'a log entry could not be written' : 'MIA POS is still processing an earlier request'))));
+    }
+    foreach (array('other_conflict', 'other_status_code_6', 'conflict_without_code', 'conflict_not_json') as $mode) {
+        $s = $base; $s['create'] = $mode; $s['debug'] = false;
+        $x = array('recorded' => false, 'no_changes' => true, 'new_rows' => 1, 'shown' => 'error_invalid_response', 'log' => 'could not be created: HTTP Error: 4');
+        $c['p_' . $mode . '_payment_not_created'] = array($s, array(
+            'opencart' => array('pending', 1, $x + array('redirect_url' => 'checkout/failure')),
+            'cscart' => array('pending', 1, $x + array('redirect_url' => 'checkout.checkout')),
+        ));
+    }
     // 3. The API error text (URL, cURL error) reaches the log only, not the buyer or the order history.
     $s = $base; $s['create'] = 'error_with_details'; $s['debug'] = false;
     $c['p_api_error_text_not_shown'] = array($s, array('pending', 1, array('recorded' => false, 'no_text' => 'HARNESS_API_DETAIL', 'log' => 'HARNESS_API_DETAIL')));

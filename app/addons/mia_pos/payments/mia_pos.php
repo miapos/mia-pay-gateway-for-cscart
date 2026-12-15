@@ -37,6 +37,12 @@ defined('MIA_POS_REFUSAL_LOG_SECONDS') || define('MIA_POS_REFUSAL_LOG_SECONDS', 
 // Code of an error of the payment start whose message is a text of the add-on, shown to the buyer as it is.
 // The buyer gets one fixed text for any other error.
 defined('MIA_POS_BUYER_ERROR') || define('MIA_POS_BUYER_ERROR', 7710301);
+// Code of the error of a payment start that did not fail: the order is busy, the buyer is asked to repeat it.
+defined('MIA_POS_BUYER_RETRY') || define('MIA_POS_BUYER_RETRY', 7710302);
+// The MIA POS answer to a payment request while an earlier one for the same order is still being processed: the
+// HTTP status and the errorCode.
+defined('MIA_POS_HTTP_CONFLICT') || define('MIA_POS_HTTP_CONFLICT', 409);
+defined('MIA_POS_REQUEST_IN_PROGRESS') || define('MIA_POS_REQUEST_IN_PROGRESS', '6');
 
 if (defined('PAYMENT_NOTIFICATION')) {
     $order_id = !empty($_REQUEST['orderId']) ? (int)$_REQUEST['orderId'] : 0;
@@ -129,6 +135,12 @@ function processPaymentRequest($order_info, $processor_data)
 
             $response = $sdk->createPayment($payment_data);
         } catch (Exception $e) {
+            if (miaIsRequestInProgress($e)) {
+                // "Pay" was pressed twice: no payment was created for this request, the buyer may retry and gets the
+                // payment of the first one.
+                miaLogSafely("[MIA POS] Payment for order ID $order_id not started: MIA POS is still processing an earlier request for this order");
+                throw new Exception('', MIA_POS_BUYER_RETRY);
+            }
             miaLogError("[MIA POS] Payment for order ID $order_id could not be created: " . miaLogText(miaHideToken(miaStripStatement($e->getMessage()), $salt)));
             throw miaBuyerError(__('mia_pos.error_invalid_response'));
         }
@@ -142,7 +154,8 @@ function processPaymentRequest($order_info, $processor_data)
         // lock, and the new payment is saved and the order set to pending only while it is still payable.
         if (!miaLockOrder($order_id)) {
             // Another request (a callback, the buyer's return) is updating the order: the buyer may retry.
-            throw miaBuyerError(miaText('mia_pos.error_order_busy'));
+            miaLogSafely("[MIA POS] Payment for order ID $order_id not started: another request is updating the order", false);
+            throw new Exception('', MIA_POS_BUYER_RETRY);
         }
         try {
             $current = fn_get_order_info($order_id);
@@ -178,6 +191,11 @@ function processPaymentRequest($order_info, $processor_data)
         header('Location: ' . $response['checkoutPage']);
         exit;
     } catch (Throwable $e) {
+        if ($e instanceof Exception && $e->getCode() === MIA_POS_BUYER_RETRY) {
+            // The attempt did not fail: a notice, without "Payment failed". The log has its line already.
+            miaRedirectToCheckout('mia_pos.error_order_busy', NotificationSeverity::NOTICE);
+            return;
+        }
         // The buyer gets only texts of the add-on. Any other error (of the database, whose text holds the SQL
         // statement, or a PHP error) goes to the log only, without the statement, and a log that fails too does
         // not stop the answer.
@@ -211,6 +229,21 @@ function miaBuyerError($text)
 }
 
 /**
+ * MIA POS answered a payment request with "another request for this order is still being processed" (HTTP 409
+ * with its error code): it created nothing for this request.
+ */
+function miaIsRequestInProgress($e)
+{
+    if ($e->getCode() !== MIA_POS_HTTP_CONFLICT) {
+        return false;
+    }
+    // The text of the error is "HTTP Error: 409, Response: " and the answer, a JSON object.
+    $answer = json_decode((string)strstr($e->getMessage(), '{'), true);
+    return is_array($answer) && isset($answer['errorCode']) && is_scalar($answer['errorCode'])
+        && (string)$answer['errorCode'] === MIA_POS_REQUEST_IN_PROGRESS;
+}
+
+/**
  * The return token of the order's success and fail URLs: one per order, computed from the shop's secret key,
  * the terminal and the order, so that every payment start of the order sends MIA POS the same request. It
  * cannot be computed without the secret key.
@@ -236,9 +269,9 @@ function miaReturnToken($terminal_id, $order_id, $secret_key)
  * that payment ended without success, on the fail URL only. An API error, an answer without a known status or an answer
  * for another order, terminal or amount change nothing. An API error, a payment that is not successful on the
  * success URL, and a successful payment that did not complete the order otherwise than by not matching it,
- * show the neutral "being processed" notice, as the token has matched and the buyer may have paid; the other
- * answers show the verification error, a successful payment that does not match the order with a line for the
- * shop whatever the log settings.
+ * show the neutral "being processed" notice, as the token has matched and the buyer may have paid; an order the
+ * shop has processed further shows that; the other answers show the verification error, a successful payment
+ * that does not match the order with a line for the shop whatever the log settings.
  */
 function processRedirectUrl($mode, $order_id, $received_salt)
 {
@@ -292,7 +325,14 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
             return;
         }
         logEvent("{$mode} URL: order ID {$order_id} does not wait for payment (status {$order_info['status']}), not changed");
-        miaRedirectToCheckout('mia_pos.error_payment_verification');
+        if (isOrderPayableByMia($order_info, $params)) {
+            // Incomplete, without a status of its own yet: the shop has not processed it.
+            miaRedirectToCheckout('mia_pos.error_payment_verification');
+            return;
+        }
+        // The shop has processed the order further (shipped, cancelled): nothing is checked, so not the
+        // verification error.
+        miaRedirectToCheckout('mia_pos.text_order_processed', NotificationSeverity::NOTICE);
         return;
     }
 
@@ -1361,10 +1401,13 @@ function miaRespond($code, $body)
     exit($body);
 }
 
-/** Sends the buyer back to the checkout with a message, an error unless another severity is given. */
+/**
+ * Sends the buyer back to the checkout with a message, an error unless another severity is given. The message stays
+ * until the buyer closes it (K): CS-Cart takes a notice away after some seconds, and the buyer may pay again.
+ */
 function miaRedirectToCheckout($message_key, $severity = NotificationSeverity::ERROR)
 {
-    fn_set_notification($severity, miaNotificationTitle($severity), miaText($message_key));
+    fn_set_notification($severity, miaNotificationTitle($severity), miaText($message_key), 'K');
     fn_redirect(fn_url('checkout.checkout'));
 }
 
@@ -1382,12 +1425,32 @@ function miaNotificationTitle($severity)
 
 /**
  * A message of the addon. A shop that installed the addon before a message was added, or whose database
- * cannot be read, gets the English text instead of the bare key.
+ * cannot be read, gets the text from here instead of the bare key: in the buyer's language for the messages of
+ * version 1.0.5, in English for the others and for another language. The standard text of versions 1.0.1-1.0.4
+ * that 1.0.5 has changed is replaced the same way, a text the shop has changed is not.
  */
 function miaText($message_key)
 {
+    $translated = [
+        'mia_pos.text_payment_processing' => [
+            'en' => 'Your payment is being processed. Please do not pay again. The order status will be updated shortly.',
+            'ro' => 'Plata dvs. este în curs de procesare. Vă rugăm să nu plătiți din nou. Statusul comenzii va fi actualizat în curând.',
+            'ru' => 'Ваш платёж обрабатывается. Пожалуйста, не платите повторно. Статус заказа скоро обновится.',
+        ],
+        'mia_pos.text_order_processed' => [
+            'en' => 'This order has already been processed. To learn its status, see your order history or contact the store.',
+            'ro' => 'Această comandă a fost deja procesată. Pentru a afla statusul ei, consultați istoricul comenzilor sau contactați magazinul.',
+            'ru' => 'Этот заказ уже обработан. Узнать его статус можно в истории заказов или у магазина.',
+        ],
+    ];
+    $replaced = [
+        'mia_pos.text_payment_processing' => [
+            'Your payment is being processed. The order status will be updated shortly.',
+            'Plata dvs. este în curs de procesare. Statusul comenzii va fi actualizat în curând.',
+            'Ваш платёж обрабатывается. Статус заказа скоро обновится.',
+        ],
+    ];
     $fallback = [
-        'mia_pos.text_payment_processing' => 'Your payment is being processed. The order status will be updated shortly.',
         'mia_pos.error_order_busy' => 'The order is being updated right now. Please try again in a minute.',
         'mia_pos.error_payment_start' => 'The payment could not be started. Please try again or choose another payment method.',
         'mia_pos.error_no_order' => 'Order information is missing or invalid.',
@@ -1400,10 +1463,15 @@ function miaText($message_key)
         // The texts are read from the database, which may be down.
         $text = '';
     }
-    if (isset($fallback[$message_key]) && ($text === '' || $text === $message_key || $text === '_' . $message_key)) {
-        return $fallback[$message_key];
+    $is_missing = $text === '' || $text === $message_key || $text === '_' . $message_key;
+    if (isset($translated[$message_key])) {
+        if (!$is_missing && !(isset($replaced[$message_key]) && in_array($text, $replaced[$message_key], true))) {
+            return $text;
+        }
+        $language = defined('CART_LANGUAGE') ? strtolower((string)CART_LANGUAGE) : 'en';
+        return isset($translated[$message_key][$language]) ? $translated[$message_key][$language] : $translated[$message_key]['en'];
     }
-    return $text;
+    return $is_missing && isset($fallback[$message_key]) ? $fallback[$message_key] : $text;
 }
 
 /**
