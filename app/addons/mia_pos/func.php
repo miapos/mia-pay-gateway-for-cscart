@@ -67,6 +67,7 @@ function fn_mia_pos_uninstall()
 
     $db->query('DROP TABLE IF EXISTS ?:mia_pos_payments');
 
-    // The amounts saved for the payments (miaSaveCreatedAmount()).
-    $db->query("DELETE FROM ?:storage_data WHERE data_key LIKE 'mia\\_pos\\_payment\\_%'");
+    // Everything the payment script keeps in the shop's storage: the amounts saved for the payments
+    // (miaSaveCreatedAmount()), the MIA POS public key and the times of the logged refusals.
+    $db->query("DELETE FROM ?:storage_data WHERE data_key LIKE 'mia\\_pos\\_%'");
 }

@@ -29,8 +29,11 @@ defined('MIA_POS_PAID_BY_KEY') || define('MIA_POS_PAID_BY_KEY', 'transaction_id'
 // payment id: the amount in MDL, the order and its total (miaSaveCreatedAmount()).
 defined('MIA_POS_CREATED_AMOUNT_KEY') || define('MIA_POS_CREATED_AMOUNT_KEY', 'mia_pos_payment_');
 // Callbacks whose signature is not verified yet reach the shop's database log only when this is set to true
-// (in config.local.php, for example) to look into a problem.
+// (in config.local.php, for example) to look into a problem. The refusals an operator must notice are logged
+// without it too (miaRefuseCallback()).
 defined('MIA_POS_DEBUG') || define('MIA_POS_DEBUG', false);
+// Seconds after such a refusal is logged before the same one is logged again.
+defined('MIA_POS_REFUSAL_LOG_SECONDS') || define('MIA_POS_REFUSAL_LOG_SECONDS', 600);
 // Code of an error of the payment start whose message is a text of the add-on, shown to the buyer as it is.
 // The buyer gets one fixed text for any other error.
 defined('MIA_POS_BUYER_ERROR') || define('MIA_POS_BUYER_ERROR', 7710301);
@@ -359,12 +362,15 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
         return;
     }
 
-    if (miaPaymentFailed($status)) {
-        setMiaOrderStatusByPayment($order_id, 'failed', $payment, $mode);
+    $is_failed = miaPaymentFailed($status);
+    $outcome = setMiaOrderStatusByPayment($order_id, $is_failed ? 'failed' : 'pending', $pay_id, $payment, $mode);
+    if ($outcome === 'not_current') {
+        // A new payment was started meanwhile: the buyer goes back to the checkout without an error.
+        logEvent("{$mode} URL: payment {$pay_id} is no longer the current payment of order ID {$order_id}, order not changed");
+    } elseif ($is_failed) {
         miaRedirectToCheckout('mia_pos.payment_failed');
         return;
     }
-    setMiaOrderStatusByPayment($order_id, 'pending', $payment, $mode);
     fn_redirect(fn_url('checkout.checkout'));
 }
 
@@ -422,7 +428,9 @@ function processCallback($raw_post)
             ? getMiaPaymentMethods($result['terminalId'])
             : [];
         if (empty($methods)) {
-            miaRefuseCallback('the payment is not from a terminal of this shop');
+            // Logged whatever the log settings: after a change of the Terminal ID, the orders started before it
+            // are not completed by their callbacks (README). No value of the request or of the settings.
+            miaRefuseCallback('the terminal of the payment is not the Terminal ID of any MIA POS payment method', true);
         }
         $processor_params = reset($methods);
 
@@ -453,8 +461,13 @@ function processCallback($raw_post)
             miaRefuseCallback('invalid signature');
         }
 
-        $order_id = (int)$result['orderId'];
         $pay_id = (string)$result['paymentId'];
+        // The add-on sends the order number in digits only: any other one is for no order of the shop.
+        if (!preg_match('/^[0-9]+$/D', (string)$result['orderId'])) {
+            miaLogError('MIA POS callback refused: the order number is not made of digits only, payment ID ' . miaLogText($pay_id));
+            miaRespond(404, 'Order not found');
+        }
+        $order_id = (int)$result['orderId'];
         logEvent("MIA POS callback signature is valid for order ID: $order_id, payment ID: $pay_id. Data: " . miaLogText(miaPaymentSummary($result)));
 
         $order_info = fn_get_order_info($order_id);
@@ -509,7 +522,7 @@ function processCallback($raw_post)
             case 'FAILED':
             case 'EXPIRED':
                 $target = miaPaymentFailed($result_status) ? 'failed' : 'pending';
-                $outcome = setMiaOrderStatusByPayment($order_id, $target, $result, 'callback');
+                $outcome = setMiaOrderStatusByPayment($order_id, $target, $pay_id, $result, 'callback');
                 if ($outcome === 'busy') {
                     logEvent("MIA POS callback: order ID $order_id is being updated by another request, MIA POS will retry");
                     http_response_code(503);
@@ -517,6 +530,9 @@ function processCallback($raw_post)
                 }
                 if ($outcome === 'not_awaiting') {
                     logEvent("MIA POS callback: order ID $order_id does not wait for payment, callback for status $result_status ignored");
+                }
+                if ($outcome === 'not_current') {
+                    logEvent("MIA POS callback: payment $pay_id is no longer the current payment of order ID $order_id, callback for status $result_status ignored");
                 }
                 break;
 
@@ -789,13 +805,15 @@ function miaPayingPaymentId($order_info)
 }
 
 /**
- * Sets the order to the failed or the pending status under the order lock, only while it waits for payment.
- * An order already in that status is left alone, so the buyer gets no second notification.
+ * Sets the order to the failed or the pending status under the order lock, only while it waits for payment and
+ * $pay_id is its current payment, both read under the lock: while this request waited, the buyer may have started
+ * a new payment, which the order then waits for. An order already in that status is left alone, so the buyer gets
+ * no second notification.
  *
  * @param string $target 'failed' or 'pending'.
- * @return string 'done', 'unchanged', 'not_awaiting' or 'busy' (the lock was not obtained).
+ * @return string 'done', 'unchanged', 'not_awaiting', 'not_current' or 'busy' (the lock was not obtained).
  */
-function setMiaOrderStatusByPayment($order_id, $target, $payment, $source)
+function setMiaOrderStatusByPayment($order_id, $target, $pay_id, $payment, $source)
 {
     if (!miaLockOrder($order_id)) {
         return 'busy';
@@ -804,6 +822,9 @@ function setMiaOrderStatusByPayment($order_id, $target, $payment, $source)
         $order_info = fn_get_order_info($order_id);
         if (empty($order_info) || !isOrderAwaitingMiaPayment($order_info)) {
             return 'not_awaiting';
+        }
+        if (strtolower(getStoredMiaPaymentId($order_id)) !== strtolower((string)$pay_id)) {
+            return 'not_current';
         }
         $params = $order_info['payment_method']['processor_params'];
         $target_status = $target === 'failed' ? $params['failed_status_id'] : $params['pending_status_id'];
@@ -1228,13 +1249,38 @@ function miaRespondAfterNote($recorded)
 
 /**
  * Refuses a callback before its signature is verified. Every such refusal gets the same answer; the reason
- * goes to the log only (miaLogUnverified()).
+ * goes to the log only: with MIA_POS_DEBUG every time (miaLogUnverified()), and when $always_log, whatever the
+ * settings, once in MIA_POS_REFUSAL_LOG_SECONDS (miaLogSafely()), so the log does not fill up.
  * Ends the request.
  */
 function miaRefuseCallback($reason, $always_log = false)
 {
-    miaLogUnverified('MIA POS callback refused: ' . $reason, $always_log);
+    $line = 'MIA POS callback refused: ' . $reason;
+    if ($always_log && miaIsRefusalToLog($reason)) {
+        miaLogSafely($line);
+    } else {
+        miaLogUnverified($line);
+    }
     miaRespond(400, 'Invalid callback');
+}
+
+/**
+ * The refusal was not logged in the last MIA_POS_REFUSAL_LOG_SECONDS; the time of this one is kept in the shop's
+ * storage. Without the storage, it is logged.
+ */
+function miaIsRefusalToLog($reason)
+{
+    try {
+        $key = 'mia_pos_refusal_' . md5($reason);
+        $now = time();
+        if ($now - (int)fn_get_storage_data($key) < MIA_POS_REFUSAL_LOG_SECONDS) {
+            return false;
+        }
+        fn_set_storage_data($key, (string)$now);
+    } catch (Throwable $e) {
+        error_log(miaLogText('MIA POS: the time of a logged refusal could not be kept: ' . miaStripStatement($e->getMessage())));
+    }
+    return true;
 }
 
 /**
