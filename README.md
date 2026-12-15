@@ -2,7 +2,7 @@
 
 Integrate the **MIA POS** payment system into your CS-Cart store to accept online payments via QR codes and Request to Pay (RTP).
 
-Version 1.0.5
+Version 1.0.6
 
 ## Description
 
@@ -39,12 +39,13 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 4. Version 1.0.4 works as soon as the files are copied: the amounts of new payments are kept in the store's own storage (the `storage_data` table), and no table is changed. A payment started on an earlier version has no saved amount and is checked as in 1.0.3: against the order total converted at the MDL rate of the moment when the payment is confirmed. Until such payments are finished, do not change the MDL rate and do not disable the MDL currency.
 5. Version 1.0.5: the settings do not have to be entered again. Copy both folders before you open the payment method: the new settings page without the new `app/` folder would erase the saved secret key. Then clear the template cache, or the store may keep showing the old settings page: open the admin panel once with `?ctpl` added to its address (`admin.php?ctpl`, with the name of your admin script).
 6. Version 1.0.5 adds the language variables `mia_pos.text_order_processed` and `mia_pos.secret_key_saved` and changes the text of `mia_pos.text_payment_processing`. Nothing has to be added: the buyer gets both messages in EN, RO or RU from the add-on itself, also instead of the previous standard text. Only the note under the key field on the settings page shows in English until you add `mia_pos.secret_key_saved`. If you changed the text of `mia_pos.text_payment_processing` yourself, it is kept: add the request not to pay again to it.
+7. Version 1.0.6 adds the language variables `mia_pos.error_secret_key_address` and `mia_pos.error_base_url_https`, two messages for the administrator. Nothing has to be added: until you add them, these messages show in English.
 
 ## Settings
 1. **Merchant ID**: Your unique MIA POS merchant identifier.
 2. **Terminal ID**: Provided by MIA POS during registration.
 3. **Secret Key**: Secret key for API authentication. The settings page does not show the saved key: leave the field empty to keep it, or enter a new key to replace it.
-4. **API Base URL**: Endpoint for communication with MIA POS API.
+4. **API Base URL**: Endpoint for communication with MIA POS API. A new address must start with `https://`. When you change it, enter the secret key for the new address.
 5. **Order Statuses**:
     - **Pending Payment**: Status when the payment is pending.
     - **Successful Payment**: Status when the payment is completed successfully.
@@ -66,6 +67,11 @@ Callbacks refused before the signature check are written to the shop's event log
 3. Verify callback notifications for successful and failed payments.
 
 ## Changelog
+
+### 1.0.6
+- When the API address is changed, the secret key for that address has to be entered.
+- A new API address must start with `https://`. An address that is already saved goes on working.
+- The messages to the buyer are shown on every supported CS-Cart version, 4.7.2 and later. `addon.xml` now names 4.7.2 as the oldest version too.
 
 ### 1.0.5
 - The key field on the settings page is always empty: the saved secret key is not shown. An empty field keeps the saved key. After an update from 1.0.0-1.0.4 the settings do not have to be entered again.

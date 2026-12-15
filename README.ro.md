@@ -2,7 +2,7 @@
 
 Integrați sistemul de plată **MIA POS** în magazinul dumneavoastră CS-Cart pentru a accepta plăți online prin coduri QR și cereri directe de plată (RTP).
 
-Versiunea 1.0.5
+Versiunea 1.0.6
 
 ## Descriere
 
@@ -39,12 +39,13 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 4. Versiunea 1.0.4 funcționează imediat după copierea fișierelor: sumele plăților noi se păstrează în stocarea proprie a magazinului (tabelul `storage_data`), iar niciun tabel nu se modifică. O plată începută pe o versiune anterioară nu are suma salvată și se verifică la fel ca în 1.0.3: față de totalul comenzii convertit la cursul MDL din momentul confirmării plății. Până la finalizarea unor astfel de plăți, nu schimbați cursul MDL și nu dezactivați moneda MDL.
 5. Versiunea 1.0.5: setările nu trebuie introduse din nou. Copiați ambele dosare înainte să deschideți metoda de plată: pagina nouă de setări fără dosarul nou `app/` ar șterge cheia secretă salvată. Apoi goliți cache-ul șabloanelor, altfel magazinul poate afișa în continuare pagina veche de setări: deschideți o dată panoul de administrare cu `?ctpl` adăugat la adresă (`admin.php?ctpl`, cu numele scriptului dvs. de administrare).
 6. Versiunea 1.0.5 adaugă variabilele de limbă `mia_pos.text_order_processed` și `mia_pos.secret_key_saved` și schimbă textul `mia_pos.text_payment_processing`. Nu trebuie adăugat nimic: cumpărătorul primește ambele mesaje în EN, RO sau RU chiar din modul, inclusiv în locul textului standard anterior. Doar nota de sub câmpul cheii din pagina de setări apare în engleză până adăugați `mia_pos.secret_key_saved`. Dacă ați schimbat dvs. textul `mia_pos.text_payment_processing`, el se păstrează: adăugați în el rugămintea de a nu plăti din nou.
+7. Versiunea 1.0.6 adaugă variabilele de limbă `mia_pos.error_secret_key_address` și `mia_pos.error_base_url_https`, două mesaje pentru administrator. Nu trebuie adăugat nimic: până le adăugați, aceste mesaje apar în engleză.
 
 ## Setări
 1. **Merchant ID**: Identificatorul unic MIA POS.
 2. **Terminal ID**: Oferit de MIA POS în timpul înregistrării.
 3. **Cheie secretă**: Cheie pentru autentificarea API. Pagina de setări nu afișează cheia salvată: lăsați câmpul gol pentru a o păstra sau introduceți o cheie nouă pentru a o înlocui.
-4. **URL API**: Endpoint pentru comunicarea cu API-ul MIA POS.
+4. **URL API**: Endpoint pentru comunicarea cu API-ul MIA POS. O adresă nouă trebuie să înceapă cu `https://`. Când o schimbați, introduceți cheia secretă pentru noua adresă.
 5. **Statuturi ale comenzilor**:
     - **Plata în așteptare**: Statut pentru plățile în așteptare.
     - **Plata reușită**: Statut pentru plățile finalizate cu succes.
@@ -66,6 +67,11 @@ Callback-urile refuzate înainte de verificarea semnăturii se scriu în jurnalu
 3. Verificați notificările callback pentru plăți reușite și eșuate.
 
 ## Istoricul versiunilor
+
+### 1.0.6
+- La schimbarea adresei API trebuie introdusă cheia secretă pentru această adresă.
+- O adresă API nouă trebuie să înceapă cu `https://`. Adresa deja salvată funcționează în continuare.
+- Mesajele pentru cumpărător apar pe toate versiunile CS-Cart acceptate, 4.7.2 și mai noi. Și în `addon.xml` versiunea minimă este acum 4.7.2.
 
 ### 1.0.5
 - Câmpul cheii din pagina de setări este întotdeauna gol: cheia secretă salvată nu se afișează. Un câmp gol păstrează cheia salvată. După actualizarea de la 1.0.0-1.0.4 setările nu trebuie introduse din nou.
