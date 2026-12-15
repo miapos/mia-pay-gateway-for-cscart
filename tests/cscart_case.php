@@ -30,6 +30,8 @@ if ($isPay) {
 
 $STATUS = array('pending' => 'O', 'paid' => 'P', 'failed' => 'F', 'cancelled' => 'I', 'shipped' => 'A', 'new' => 'N');
 $keyStorage = 'mia_pos_public_key_' . md5('https://ecomm.invalid');
+// The shop's storage keeps the amount of each payment under this prefix and the payment id.
+define('H_CREATED_KEY', 'mia_pos_payment_');
 $details = isset($state['notes']) ? implode("\n", $state['notes']) : '';
 $method = isset($state['method']) ? 8 : 7;
 $GLOBALS['H'] = array(
@@ -72,6 +74,10 @@ $GLOBALS['H'] = array(
     'key_calls' => 0,
     'lock_names' => array(),
     'details' => $details,
+    // The storage reads of this request, which CS-Cart keeps, and the order locks held at each write of an amount.
+    'storage_read' => array(),
+    'created_held' => array(),
+    'created_fails' => isset($state['created_fails']) ? $state['created_fails'] : null,
     'storage' => isset($state['key_cache']) ? array($keyStorage => json_encode(h_cache_entry($state['key_cache']))) : array(),
     'concurrent_payer' => isset($state['concurrent_payer']) ? $state['concurrent_payer'] : null,
     'note_lock_busy' => !empty($state['note_lock_busy']),
@@ -96,9 +102,17 @@ $GLOBALS['H'] = array(
     'currencies' => array(),
 );
 foreach (isset($state['currencies']) ? $state['currencies'] : array('MDL' => 1) as $code => $coefficient) {
-    $GLOBALS['H']['currencies'][$code] = array('currency_code' => $code, 'coefficient' => $coefficient, 'decimals' => 2);
+    $GLOBALS['H']['currencies'][$code] = array('currency_code' => $code, 'coefficient' => $coefficient,
+        'decimals' => $code === 'MDL' && isset($state['mdl_decimals']) ? $state['mdl_decimals'] : 2);
 }
 define('CART_PRIMARY_CURRENCY', isset($state['primary']) ? $state['primary'] : 'MDL');
+// The currency of the shop's page: not MDL by itself, so a conversion must name the currency it converts to.
+define('CART_SECONDARY_CURRENCY', CART_PRIMARY_CURRENCY);
+// The amounts saved for the payments started before: payment id => [amount, order total, order] or the text saved.
+foreach (isset($state['created']) ? $state['created'] : array() as $paymentId => $saved) {
+    $GLOBALS['H']['storage'][H_CREATED_KEY . $paymentId] = is_array($saved)
+        ? json_encode(array('order' => isset($saved[2]) ? $saved[2] : 5, 'amount' => $saved[0], 'total' => $saved[1])) : $saved;
+}
 if ($isContract) {
     // The guide's test key, as if fetched from MIA POS a moment ago: signatures are checked with it, and one that
     // does not match does not make the add-on fetch the key again.
@@ -345,16 +359,45 @@ function db_query($sql)
     }
 }
 
+/** A value is read from the database once per request, also one that is not there. */
 function fn_get_storage_data($key)
 {
     h_outage();
-    return isset($GLOBALS['H']['storage'][$key]) ? $GLOBALS['H']['storage'][$key] : '';
+    $H = &$GLOBALS['H'];
+    if ($H['created_fails'] === 'read' && strpos($key, H_CREATED_KEY) === 0) {
+        throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', 'HARNESS_SQL_DETAIL Too many connections', 1040));
+    }
+    if (!array_key_exists($key, $H['storage_read'])) {
+        $H['storage_read'][$key] = isset($H['storage'][$key]) ? $H['storage'][$key] : '';
+    }
+    return $H['storage_read'][$key];
 }
 
 function fn_set_storage_data($key, $data = '')
 {
     h_outage();
-    $GLOBALS['H']['storage'][$key] = $data;
+    $H = &$GLOBALS['H'];
+    if (strpos($key, H_CREATED_KEY) === 0) {
+        if ($H['created_fails'] === 'write') {
+            throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', "HARNESS_SQL_DETAIL Table 'hx_storage_data' is full", 1114));
+        }
+        $H['created_held'][] = $H['held'];
+    }
+    $H['storage'][$key] = $H['storage_read'][$key] = $data;
+}
+
+/** The amounts saved for the payments: payment id => [amount, order total, order], or the text saved. */
+function h_created($storage)
+{
+    $created = array();
+    foreach ($storage as $key => $data) {
+        if (strpos($key, H_CREATED_KEY) === 0) {
+            $record = json_decode($data, true);
+            $created[substr($key, strlen(H_CREATED_KEY))] = isset($record['amount'], $record['total'], $record['order'])
+                ? array($record['amount'], $record['total'], $record['order']) : $data;
+        }
+    }
+    return $created;
 }
 
 /**
@@ -391,7 +434,7 @@ function fn_get_notification_rules($a) { return array(); }
  * CS-Cart's conversion between two of the shop's currencies, with its formula: the price divided by the ratio of
  * the rates of the target and the source currency, rounded to the decimals of the target currency (2 by default).
  */
-function fn_format_price_by_currency($price, $currency_from = CART_PRIMARY_CURRENCY, $currency_to = 'MDL')
+function fn_format_price_by_currency($price, $currency_from = CART_PRIMARY_CURRENCY, $currency_to = CART_SECONDARY_CURRENCY)
 {
     $currencies = \Tygh\Registry::get('currencies');
     $price = $price / ($currencies[$currency_to]['coefficient'] / $currencies[$currency_from]['coefficient']);
@@ -499,6 +542,8 @@ function h_finish()
         'start_token' => isset($H['start_token']) ? $H['start_token'] : '',
         'create_payloads' => $H['create_payloads'],
         'saved_tokens' => $H['saved_tokens'],
+        'created' => h_created($H['storage']),
+        'created_held' => $H['created_held'],
         'error' => $err && in_array($err['type'], array(E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR), true) ? $err['message'] : null,
     )));
 }
