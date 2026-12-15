@@ -2,7 +2,7 @@
 
 Integrate the **MIA POS** payment system into your CS-Cart store to accept online payments via QR codes and Request to Pay (RTP).
 
-Version 1.0.2
+Version 1.0.3
 
 ## Description
 
@@ -18,6 +18,7 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 ## Requirements
 - MIA POS account registration with Finergy Tech.
 - CS-Cart version **4.7.2+**.
+- The MDL currency must be set up in the store (code MDL, with its rate to the primary currency); the buyer places the order in MDL.
 - PHP 7.2 or higher.
 - Enabled PHP extensions: **curl**, **json**, **openssl**.
 - Active SSL certificate for secure transactions.
@@ -55,6 +56,10 @@ Callbacks refused before the signature check are written to the shop's event log
 3. Verify callback notifications for successful and failed payments.
 
 ## Changelog
+
+### 1.0.3
+- The MIA POS payment amount is now in MDL: when the store's primary currency is not MDL, the order total is converted with the MDL exchange rate set in the store, and the same amount is checked when the payment is confirmed.
+- An order without a usable MDL rate (the currency is missing or its rate is zero or invalid) is not paid with this method: no payment is created and the buyer sees the message that the currency is not supported.
 
 ### 1.0.2
 - When the buyer starts the payment for the same order again (presses the pay button twice or pays from a second tab), the add-on sends MIA POS the same request, so while the earlier payment can still be paid the buyer gets that payment instead of a second one. This needs a MIA POS server that returns the payment of a repeated request; a server without that rule creates a new payment, as before.

@@ -29,6 +29,10 @@ namespace Tygh {
     {
         public static function get($key)
         {
+            // The shop's currencies (code => data), as CS-Cart keeps them: the scenario's table.
+            if ($key === 'currencies') {
+                return isset($GLOBALS['H']['currencies']) ? $GLOBALS['H']['currencies'] : null;
+            }
             $config = array('config.db_name' => 'harness_db', 'config.table_prefix' => 'hx_');
             return isset($config[$key]) ? $config[$key] : null;
         }

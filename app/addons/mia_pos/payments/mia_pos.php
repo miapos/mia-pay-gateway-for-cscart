@@ -71,8 +71,11 @@ function processPaymentRequest($order_info, $processor_data)
             throw miaBuyerError(__('mia_pos.error_invalid_session'));
         }
 
-        // Validate currency
-        if ($order_info['secondary_currency'] !== 'MDL') {
+        // The payment is created in MDL: the order must be placed in MDL and the shop must have a usable MDL
+        // rate. The same amount is checked when the payment is confirmed.
+        $amount = miaOrderAmountMdl($order_info);
+        if ($amount === null) {
+            miaLogSafely('[MIA POS] Payment for order ID ' . (int)(isset($order_info['order_id']) ? $order_info['order_id'] : 0) . ' not created: the order has no usable MDL amount (currency not supported)');
             throw miaBuyerError(__('mia_pos.error_currency_not_supported'));
         }
 
@@ -89,7 +92,7 @@ function processPaymentRequest($order_info, $processor_data)
         $payment_data = [
             'terminalId' => $processor_data['processor_params']['terminal_id'],
             'orderId' => (string)$order_id,
-            'amount' => (float)number_format($order_info['total'], 2, '.', ''),
+            'amount' => (float)$amount,
             'currency' => 'MDL',
             'language' => $processor_data['processor_params']['language'],
             'payDescription' => sprintf(__('mia_pos.text_order_description'), $order_id),
@@ -145,7 +148,7 @@ function processPaymentRequest($order_info, $processor_data)
             updateOrderInfoByCreatedMiaPay($order_id, $response['paymentId'], $salt);
 
             // The order is not rebuilt from a cart: CS-Cart placed it already, and the payment was created for
-            // its total.
+            // its amount in MDL.
 
             // Change order status to "Pending Payment"
             fn_change_order_status(
@@ -222,7 +225,7 @@ function miaReturnToken($terminal_id, $order_id, $secret_key)
  * completed by that payment's callback. The token is checked before anything about the order is read.
  * Only an order paid with MIA POS that still waits for payment is
  * changed, and only by what the MIA POS API answers for the order's payment: paid when the API shows a
- * successful payment of this shop's terminal for this order, its total and MDL; failed when that payment
+ * successful payment of this shop's terminal for this order, its amount in MDL; failed when that payment
  * ended without success, on the fail URL only. An API error, an answer without a known status or an answer
  * for another order, terminal or amount change nothing. An API error, a payment that is not successful on the
  * success URL, and a successful payment that did not complete the order otherwise than by not matching it,
@@ -321,7 +324,7 @@ function processVerifiedReturn($mode, $order_id, $pay_id)
             // A successful payment for another amount, terminal, order or currency: the callback refuses it too, so
             // the order does not complete by itself. The buyer gets the verification error and the shop, from the
             // log whatever its settings, reconciles the payment by hand.
-            $differ = miaPaymentDifferences($payment, $pay_id, $order_id, $order_info['total'], $params['terminal_id']);
+            $differ = miaPaymentDifferences($payment, $pay_id, $order_id, $order_info, $params['terminal_id']);
             miaLogError("{$mode} URL: payment {$pay_id} of order ID {$order_id} is successful in MIA POS but does not match the order (differing: " . ($differ ? implode(', ', $differ) : 'unknown') . "), order not changed; the shop must check the payment");
             miaRedirectToCheckout('mia_pos.error_payment_verification');
             return;
@@ -583,7 +586,7 @@ function processPaymentSuccess($order_id, $order_info, $payment, $source)
  * under this shop's credentials, must show it as this shop's payment for this order.
  *  - a SUCCESS callback the API does not show as finished yet, or without a status: 503, MIA POS retries;
  *  - the API shows another order or terminal, or a payment that is not SUCCESS: 200, nothing changes;
- *  - SUCCESS for the order's total in MDL, order still waiting: the payment pays the order (the buyer paid
+ *  - SUCCESS for the order's amount in MDL, order still waiting: the payment pays the order (the buyer paid
  *    the earlier QR) and is recorded as the payment that paid it; order paid by another payment, paid with
  *    no payment recorded or closed already: a staff note on the order and an error in the log for the
  *    merchant to check, 200 (503 while another request holds the order); order paid by this payment (a
@@ -630,7 +633,7 @@ function handleOtherMiaPayment($sdk, $order_id, $pay_id, $callback_status, $stor
  * A SUCCESS callback for the order's payment. The status comes from the MIA POS API, asked under this
  * shop's credentials (it finds only this merchant's payments), not from the callback: the order is
  * marked paid only when the API shows a successful payment of this shop's terminal for this order,
- * its total and MDL. The API not answering, or not showing the payment as finished yet, is 503, so MIA POS
+ * its amount in MDL. The API not answering, or not showing the payment as finished yet, is 503, so MIA POS
  * retries later; a payment the API shows as failed, or that does not match the order, is 200 and the order
  * is not changed; an order that could not be updated is 500. Always ends the request.
  */
@@ -701,7 +704,7 @@ function respondToMiaCompletion($outcome, $order_id, $pay_id, $payment)
  * payment at every moment, also when an error stops the request after the status change.
  *
  * @return string 'paid' when this request completed the order; 'mismatch' when the API answer is not a
- *                successful payment of this shop's terminal for this order, its total and MDL; for an order
+ *                successful payment of this shop's terminal for this order, its amount in MDL; for an order
  *                that is paid (isOrderPaidForMia()): 'already_paid' when this payment paid it, 'paid_by_other'
  *                when another payment did and 'paid_unmarked' when no payment is recorded as paying it (paid
  *                by hand, by another method or before this version); 'not_awaiting' when the order is
@@ -718,7 +721,7 @@ function completeMiaOrderByPayment($order_id, $pay_id, $payment, $terminal_id, $
         if (empty($order_info)) {
             return 'not_awaiting';
         }
-        if (!miaPaymentMatchesOrder($payment, $pay_id, $order_id, $order_info['total'], $terminal_id)) {
+        if (!miaPaymentMatchesOrder($payment, $pay_id, $order_id, $order_info, $terminal_id)) {
             return 'mismatch';
         }
         $paid_by = miaPayingPaymentId($order_info);
@@ -815,16 +818,46 @@ function setMiaOrderStatusByPayment($order_id, $target, $payment, $source)
 
 /**
  * The MIA POS API answer shows a successful payment of this shop's terminal for the order, to the cent of
- * its total, in MDL (the only currency the payment is created in).
+ * its amount in MDL (miaOrderAmountMdl(), the only currency the payment is created in).
  */
-function miaPaymentMatchesOrder($payment, $pay_id, $order_id, $order_total, $terminal_id)
+function miaPaymentMatchesOrder($payment, $pay_id, $order_id, $order_info, $terminal_id)
 {
     return miaPaymentIsOfOrder($payment, $pay_id, $order_id, $terminal_id)
         && isset($payment['amount'], $payment['currency'])
         && $payment['status'] === 'SUCCESS'
-        && is_numeric($payment['amount'])
-        && number_format((float)$payment['amount'], 2, '.', '') === number_format((float)$order_total, 2, '.', '')
+        && miaAmountMatchesOrder($payment['amount'], $order_info)
         && strtoupper((string)$payment['currency']) === 'MDL';
+}
+
+/**
+ * The order's amount in MDL, as a string with two decimals: the order total, which CS-Cart keeps in the shop's
+ * primary currency, converted with the MDL rate set in the shop. The payment is created for this amount and
+ * checked against it. Null when the order was not placed in MDL, or the amount cannot be worked out: the
+ * total is not a number, or the MDL or the primary currency is missing or has a rate that is not a positive
+ * number.
+ */
+function miaOrderAmountMdl($order_info)
+{
+    if (!is_array($order_info) || !isset($order_info['secondary_currency'], $order_info['total'])
+        || $order_info['secondary_currency'] !== 'MDL' || !is_numeric($order_info['total'])) {
+        return null;
+    }
+    $currencies = Registry::get('currencies');
+    foreach (array('MDL', CART_PRIMARY_CURRENCY) as $code) {
+        if (!is_array($currencies) || !isset($currencies[$code]['coefficient'])
+            || !is_numeric($currencies[$code]['coefficient']) || (float)$currencies[$code]['coefficient'] <= 0) {
+            return null;
+        }
+    }
+    return number_format((float)fn_format_price_by_currency($order_info['total'], CART_PRIMARY_CURRENCY, 'MDL'), 2, '.', '');
+}
+
+/** The amount in a MIA POS API answer is the order's amount in MDL, to the cent. */
+function miaAmountMatchesOrder($amount, $order_info)
+{
+    $expected = miaOrderAmountMdl($order_info);
+    return $expected !== null && is_numeric($amount)
+        && number_format((float)$amount, 2, '.', '') === $expected;
 }
 
 /**
@@ -833,7 +866,7 @@ function miaPaymentMatchesOrder($payment, $pay_id, $order_id, $order_total, $ter
  *
  * @return string[] Of paymentId, orderId, terminalId, amount and currency.
  */
-function miaPaymentDifferences($payment, $pay_id, $order_id, $order_total, $terminal_id)
+function miaPaymentDifferences($payment, $pay_id, $order_id, $order_info, $terminal_id)
 {
     $payment = is_array($payment) ? $payment : [];
     $differ = [];
@@ -846,8 +879,7 @@ function miaPaymentDifferences($payment, $pay_id, $order_id, $order_total, $term
     if (!isset($payment['terminalId']) || (string)$payment['terminalId'] !== (string)$terminal_id) {
         $differ[] = 'terminalId';
     }
-    if (!isset($payment['amount']) || !is_numeric($payment['amount'])
-        || number_format((float)$payment['amount'], 2, '.', '') !== number_format((float)$order_total, 2, '.', '')) {
+    if (!isset($payment['amount']) || !miaAmountMatchesOrder($payment['amount'], $order_info)) {
         $differ[] = 'amount';
     }
     if (!isset($payment['currency']) || strtoupper((string)$payment['currency']) !== 'MDL') {

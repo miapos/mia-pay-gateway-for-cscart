@@ -2,7 +2,7 @@
 
 Integrați sistemul de plată **MIA POS** în magazinul dumneavoastră CS-Cart pentru a accepta plăți online prin coduri QR și cereri directe de plată (RTP).
 
-Versiunea 1.0.2
+Versiunea 1.0.3
 
 ## Descriere
 
@@ -18,6 +18,7 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 ## Cerințe
 - Cont MIA POS de la Finergy Tech.
 - CS-Cart versiunea **4.7.2+**.
+- În magazin trebuie configurată moneda MDL (codul MDL, cu cursul față de moneda principală); cumpărătorul plasează comanda în MDL.
 - PHP 7.2 sau o versiune mai nouă.
 - Extensii PHP activate: **curl**, **json**, **openssl**.
 - Certificat SSL activ pentru tranzacții sigure.
@@ -55,6 +56,10 @@ Callback-urile refuzate înainte de verificarea semnăturii se scriu în jurnalu
 3. Verificați notificările callback pentru plăți reușite și eșuate.
 
 ## Istoricul versiunilor
+
+### 1.0.3
+- Suma plății MIA POS este acum în MDL: când moneda principală a magazinului nu este MDL, totalul comenzii este convertit cu cursul MDL setat în magazin, iar aceeași sumă este verificată la confirmarea plății.
+- O comandă fără un curs MDL utilizabil (moneda lipsește sau cursul ei este zero ori invalid) nu se achită cu această metodă: nu se creează nicio plată, iar cumpărătorul vede mesajul că moneda nu este suportată.
 
 ### 1.0.2
 - Când cumpărătorul pornește din nou plata aceleiași comenzi (apasă de două ori butonul de plată sau plătește dintr-o a doua filă), modulul trimite către MIA POS aceeași cerere, astfel încât, cât timp plata anterioară încă poate fi achitată, cumpărătorul primește acea plată în loc de una nouă. Pentru aceasta este nevoie de un server MIA POS care returnează plata unei cereri repetate; un server fără această regulă creează o plată nouă, ca înainte.
