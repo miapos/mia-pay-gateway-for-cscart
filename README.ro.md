@@ -2,7 +2,7 @@
 
 Integrați sistemul de plată **MIA POS** în magazinul dumneavoastră CS-Cart pentru a accepta plăți online prin coduri QR și cereri directe de plată (RTP).
 
-Versiunea 1.0.4
+Versiunea 1.0.5
 
 ## Descriere
 
@@ -37,11 +37,13 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 2. Versiunea 1.0.1 adaugă variabilele de limbă `mia_pos.text_payment_processing`, `mia_pos.error_order_busy` și `mia_pos.error_payment_start`. Copierea fișierelor nu le adaugă: până când le adăugați în **Administrare** > **Limbi** > **Traduceri**, mesajele apar în engleză în toate limbile. Textele EN, RO și RU sunt în `app/addons/mia_pos/database/data.sql`.
 3. O plată începută pe versiunea 1.0.2 într-un magazin a cărui monedă principală nu este MDL nu se potrivește ca sumă după actualizarea la 1.0.3, iar comanda nu este marcată ca achitată; comanda primește o notă pentru personal. Verificați manual astfel de comenzi și, la nevoie, cereți cumpărătorului să plătească din nou. Este mai bine să actualizați când nu există plăți MIA POS începute, dar neachitate.
 4. Versiunea 1.0.4 funcționează imediat după copierea fișierelor: sumele plăților noi se păstrează în stocarea proprie a magazinului (tabelul `storage_data`), iar niciun tabel nu se modifică. O plată începută pe o versiune anterioară nu are suma salvată și se verifică la fel ca în 1.0.3: față de totalul comenzii convertit la cursul MDL din momentul confirmării plății. Până la finalizarea unor astfel de plăți, nu schimbați cursul MDL și nu dezactivați moneda MDL.
+5. Versiunea 1.0.5: setările nu trebuie introduse din nou. Copiați ambele dosare înainte să deschideți metoda de plată: pagina nouă de setări fără dosarul nou `app/` ar șterge cheia secretă salvată. Apoi goliți cache-ul șabloanelor, altfel magazinul poate afișa în continuare pagina veche de setări: deschideți o dată panoul de administrare cu `?ctpl` adăugat la adresă (`admin.php?ctpl`, cu numele scriptului dvs. de administrare).
+6. Versiunea 1.0.5 adaugă variabilele de limbă `mia_pos.text_order_processed` și `mia_pos.secret_key_saved` și schimbă textul `mia_pos.text_payment_processing`. Nu trebuie adăugat nimic: cumpărătorul primește ambele mesaje în EN, RO sau RU chiar din modul, inclusiv în locul textului standard anterior. Doar nota de sub câmpul cheii din pagina de setări apare în engleză până adăugați `mia_pos.secret_key_saved`. Dacă ați schimbat dvs. textul `mia_pos.text_payment_processing`, el se păstrează: adăugați în el rugămintea de a nu plăti din nou.
 
 ## Setări
 1. **Merchant ID**: Identificatorul unic MIA POS.
 2. **Terminal ID**: Oferit de MIA POS în timpul înregistrării.
-3. **Cheie secretă**: Cheie pentru autentificarea API.
+3. **Cheie secretă**: Cheie pentru autentificarea API. Pagina de setări nu afișează cheia salvată: lăsați câmpul gol pentru a o păstra sau introduceți o cheie nouă pentru a o înlocui.
 4. **URL API**: Endpoint pentru comunicarea cu API-ul MIA POS.
 5. **Statuturi ale comenzilor**:
     - **Plata în așteptare**: Statut pentru plățile în așteptare.
@@ -50,8 +52,13 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 6. **Limbă**: Selectați limba preferată pentru pagina de plată (RO, RU, EN).
 7. **Redirect Direct** *(opțional)*: Când este activat și tipul de plată este QR, utilizatorii mobili sunt redirecționați automat către aplicația bancară la deschiderea paginii de checkout, fără a fi necesară apăsarea manuală a unui buton. Pagina continuă să verifice statusul plății în fundal și redirecționează către URL-ul de succes/eșec la finalizare.
 
+### Schimbarea Terminal ID
+Modulul acceptă doar plățile unui Terminal ID setat într-una dintre metodele de plată MIA POS ale magazinului. După schimbarea Terminal ID, o plată începută înainte de schimbare nu mai finalizează comanda: callback-ul este refuzat, iar în logul de erori PHP și în jurnalul de evenimente al magazinului apare rândul "the terminal of the payment is not the Terminal ID of any MIA POS payment method".
+1. Schimbați Terminal ID când nicio comandă nu așteaptă o plată MIA POS.
+2. Dacă rămân astfel de comenzi, găsiți plata fiecăreia în MIA POS după numărul comenzii. Dacă este achitată, setați manual statutul comenzii. Dacă nu, cumpărătorul poate plăti din nou.
+
 ## Log de depanare
-Callback-urile refuzate înainte de verificarea semnăturii se scriu în jurnalul de evenimente al magazinului doar cu `MIA_POS_DEBUG` activat. Ca să le vedeți cât configurați modulul, adăugați `define('MIA_POS_DEBUG', true);` în `config.local.php` și ștergeți linia când ați terminat. Callback-urile cu semnătură validă se scriu în jurnalul de evenimente indiferent de această setare; refuzurile lor, plățile care nu pot fi aplicate, o verificare a semnăturii care nu poate rula (HTTP 503) și erorile din timpul procesării unui callback (HTTP 500) ajung și în logul de erori PHP; MIA POS retrimite astfel de callback-uri.
+Callback-urile refuzate înainte de verificarea semnăturii se scriu în jurnalul de evenimente al magazinului doar cu `MIA_POS_DEBUG` activat. Două refuzuri se scriu indiferent de această setare, în logul de erori PHP și în jurnalul de evenimente, fiecare cel mult o dată la 10 minute: un callback al unui terminal care nu este în setări (vedeți "Schimbarea Terminal ID") și unul cu câmpuri pe care modulul nu le cunoaște. Ca să vedeți toate refuzurile cât configurați modulul, adăugați `define('MIA_POS_DEBUG', true);` în `config.local.php` și ștergeți linia când ați terminat. Callback-urile cu semnătură validă se scriu în jurnalul de evenimente indiferent de această setare; refuzurile lor, plățile care nu pot fi aplicate, o verificare a semnăturii care nu poate rula (HTTP 503) și erorile din timpul procesării unui callback (HTTP 500) ajung și în logul de erori PHP; MIA POS retrimite astfel de callback-uri.
 
 ## Testare
 1. Utilizați mediul de test MIA POS și datele de test furnizate de Finergy Tech.
@@ -59,6 +66,16 @@ Callback-urile refuzate înainte de verificarea semnăturii se scriu în jurnalu
 3. Verificați notificările callback pentru plăți reușite și eșuate.
 
 ## Istoricul versiunilor
+
+### 1.0.5
+- Câmpul cheii din pagina de setări este întotdeauna gol: cheia secretă salvată nu se afișează. Un câmp gol păstrează cheia salvată. După actualizarea de la 1.0.0-1.0.4 setările nu trebuie introduse din nou.
+- Un callback refuzat pentru că terminalul lui nu este Terminal ID al niciunei metode de plată MIA POS lasă un rând în logul de erori PHP și în jurnalul de evenimente, fără valori, și cu `MIA_POS_DEBUG` oprit (atunci cel mult unul la 10 minute). Ce faceți cu comenzile începute înainte de schimbarea Terminal ID: vedeți "Schimbarea Terminal ID".
+- Numărul comenzii dintr-un callback este acceptat doar dacă este format din cifre.
+- Cumpărătorul care deschide linkul de revenire al unei comenzi pe care magazinul a procesat-o deja mai departe (expediată sau anulată, de exemplu) vede că această comandă a fost deja procesată, nu o eroare de verificare a plății.
+- Mesajul "Plata dvs. este în curs de procesare" îi cere acum cumpărătorului să nu plătească din nou și rămâne pe pagină până când cumpărătorul îl închide.
+- Plata curentă a comenzii se citește din nou sub blocarea comenzii, împreună cu statutul ei: când cumpărătorul tocmai a început o plată nouă, un callback sau o revenire de pe pagina de eșec pentru o plată anterioară nereușită nu mai schimbă comanda.
+- Când cumpărătorul apasă din nou butonul de plată în timp ce MIA POS încă procesează prima cerere sau comanda se actualizează chiar atunci, i se cere să încerce din nou peste un minut, fără cuvintele "Plata a eșuat".
+- Dezinstalarea modulului șterge tot ce păstrează acesta în stocarea proprie a magazinului, nu doar sumele salvate.
 
 ### 1.0.4
 - Plata se verifică față de suma în MDL pentru care a fost creată, nu față de totalul comenzii convertit din nou la cursul curent. Schimbarea cursului MDL sau dezactivarea monedei MDL după începerea plății nu mai lasă în așteptare o comandă achitată. Suma se salvează pentru fiecare plată a comenzii, astfel o plată anterioară a comenzii se verifică față de propria sumă.

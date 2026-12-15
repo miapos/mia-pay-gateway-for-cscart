@@ -2,7 +2,7 @@
 
 Integrate the **MIA POS** payment system into your CS-Cart store to accept online payments via QR codes and Request to Pay (RTP).
 
-Version 1.0.4
+Version 1.0.5
 
 ## Description
 
@@ -37,11 +37,13 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 2. Version 1.0.1 adds the language variables `mia_pos.text_payment_processing`, `mia_pos.error_order_busy` and `mia_pos.error_payment_start`. Copying the files does not add them: until you add them in **Administration** > **Languages** > **Translations**, the messages show in English in every language. The EN, RO and RU texts are in `app/addons/mia_pos/database/data.sql`.
 3. A payment started on version 1.0.2 in a store whose primary currency is not MDL does not match by amount after the update to 1.0.3, and the order is not marked paid; the order gets a note for the staff. Check such orders manually and, if needed, ask the buyer to pay again. It is best to update when there are no started but unpaid MIA POS payments.
 4. Version 1.0.4 works as soon as the files are copied: the amounts of new payments are kept in the store's own storage (the `storage_data` table), and no table is changed. A payment started on an earlier version has no saved amount and is checked as in 1.0.3: against the order total converted at the MDL rate of the moment when the payment is confirmed. Until such payments are finished, do not change the MDL rate and do not disable the MDL currency.
+5. Version 1.0.5: the settings do not have to be entered again. Copy both folders before you open the payment method: the new settings page without the new `app/` folder would erase the saved secret key. Then clear the template cache, or the store may keep showing the old settings page: open the admin panel once with `?ctpl` added to its address (`admin.php?ctpl`, with the name of your admin script).
+6. Version 1.0.5 adds the language variables `mia_pos.text_order_processed` and `mia_pos.secret_key_saved` and changes the text of `mia_pos.text_payment_processing`. Nothing has to be added: the buyer gets both messages in EN, RO or RU from the add-on itself, also instead of the previous standard text. Only the note under the key field on the settings page shows in English until you add `mia_pos.secret_key_saved`. If you changed the text of `mia_pos.text_payment_processing` yourself, it is kept: add the request not to pay again to it.
 
 ## Settings
 1. **Merchant ID**: Your unique MIA POS merchant identifier.
 2. **Terminal ID**: Provided by MIA POS during registration.
-3. **Secret Key**: Secret key for API authentication.
+3. **Secret Key**: Secret key for API authentication. The settings page does not show the saved key: leave the field empty to keep it, or enter a new key to replace it.
 4. **API Base URL**: Endpoint for communication with MIA POS API.
 5. **Order Statuses**:
     - **Pending Payment**: Status when the payment is pending.
@@ -50,8 +52,13 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 6. **Language**: Choose the preferred language for the payment page (RO, RU, EN).
 7. **Direct Redirect** *(optional)*: When enabled and Payment Type is QR, mobile users are automatically redirected to the banking app when the checkout page opens, without needing to tap a button manually. The page continues polling payment status in the background and redirects to the success/fail URL upon completion.
 
+### Changing the Terminal ID
+The add-on accepts only payments of a Terminal ID set in one of the store's MIA POS payment methods. When the Terminal ID is changed, a payment started before the change no longer completes its order: the callback is refused, and the PHP error log and the shop's event log get the line "the terminal of the payment is not the Terminal ID of any MIA POS payment method".
+1. Change the Terminal ID when no order waits for a MIA POS payment.
+2. If such orders remain, find the payment of each order in MIA POS by the order number. If it is paid, set the order status by hand. If it is not, the buyer can pay again.
+
 ## Debug log
-Callbacks refused before the signature check are written to the shop's event log only when `MIA_POS_DEBUG` is on. To see them while you set up the add-on, add `define('MIA_POS_DEBUG', true);` to `config.local.php`, and remove it when you are done. Callbacks with a valid signature are logged in the event log whatever this setting; refusals of them, payments that cannot be applied, a signature check that cannot run (HTTP 503) and errors while a callback is processed (HTTP 500) also go to the PHP error log; MIA POS sends such callbacks again.
+Callbacks refused before the signature check are written to the shop's event log only when `MIA_POS_DEBUG` is on. Two refusals are logged whatever this setting, in the PHP error log and the event log, each at most once every 10 minutes: a callback of a terminal that is not in the settings (see "Changing the Terminal ID") and one with fields the add-on does not know. To see every refusal while you set up the add-on, add `define('MIA_POS_DEBUG', true);` to `config.local.php`, and remove it when you are done. Callbacks with a valid signature are logged in the event log whatever this setting; refusals of them, payments that cannot be applied, a signature check that cannot run (HTTP 503) and errors while a callback is processed (HTTP 500) also go to the PHP error log; MIA POS sends such callbacks again.
 
 ## Testing
 1. Use the MIA POS test environment and credentials provided by Finergy Tech.
@@ -59,6 +66,16 @@ Callbacks refused before the signature check are written to the shop's event log
 3. Verify callback notifications for successful and failed payments.
 
 ## Changelog
+
+### 1.0.5
+- The key field on the settings page is always empty: the saved secret key is not shown. An empty field keeps the saved key. After an update from 1.0.0-1.0.4 the settings do not have to be entered again.
+- A callback refused because its terminal is not the Terminal ID of any MIA POS payment method leaves a line in the PHP error log and the event log, without any values, also with `MIA_POS_DEBUG` off (then at most one every 10 minutes). What to do with orders started before a change of the Terminal ID: see "Changing the Terminal ID".
+- The order number of a callback is accepted only when it is made of digits.
+- A buyer who opens the return link of an order the store has already processed further (shipped or cancelled, for example) sees that the order has already been processed, not a payment verification error.
+- The message "Your payment is being processed" now asks the buyer not to pay again, and it stays on the page until the buyer closes it.
+- The order's current payment is read again under the order lock, together with the order status: when the buyer has just started a new payment, a callback or a return from the fail page for an earlier payment that did not succeed no longer changes the order.
+- When the buyer presses the pay button again while MIA POS is still processing the first request, or while the order is being updated, the buyer is asked to try again in a minute, without the words "Payment failed".
+- Uninstalling the add-on deletes everything it keeps in the store's own storage, not only the saved amounts.
 
 ### 1.0.4
 - A payment is checked against the amount in MDL it was created for, not against the order total converted again at the current rate. A change of the MDL rate, or disabling the MDL currency, after the payment was started no longer keeps a paid order waiting. The amount is saved for each payment of the order, so an earlier payment of the order is checked against its own amount.

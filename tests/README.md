@@ -5,8 +5,10 @@ Tests of the CS-Cart add-on. They are not part of the module: they are not in `m
 - `run_plugin.php` runs every callback, buyer's return and payment start scenario of `common.php` through the payment script `app/addons/mia_pos/payments/mia_pos.php`, each in its own PHP process, with stubbed CS-Cart functions (`stubs/tygh_stubs.php` and `cscart_case.php`) and a stubbed MIA POS API client (`stubs/`), and compares the outcome with the expected one. Two presses of "Pay" for one order are two requests: for each pair of payment starts in `h_pay_pairs()`, each run in its own process, it also compares the two requests sent to `createPayment`.
 - `sign_test.php` checks that the string the module verifies the signature over is the string MIA POS signs.
 - `contract_test.php` checks the module against the test data of the MIA POS signature guide (`docs/en/signature-verification.md` of `mia-pay-ecomm-integration`, version 2, section 9), copied into `h_doc_vector()` of `common.php`: for the published callback the module verifies exactly the published string and the signature is valid with the published test key; with any one character of the result changed, the callback is refused: a changed value reaches the signature check with another sign string and the signature is not accepted, a changed field name or JSON character is refused before a sign string is built. The key is a test key made for that guide only.
-- `uninstall_test.php` checks that uninstalling the add-on deletes the amounts saved for the payments.
-- `net_test.php` runs the bundled HTTP clients (`app/addons/mia_pos/payments`) against a local fake API (`fake_server.php` on 127.0.0.1:8099): the payment id is encoded in the URL, and a request to a server that does not answer ends after about 10 seconds. This part takes about 20 seconds.
+- `cscart_admin_test.php` checks the settings of the payment method: the settings page (the template, read as text) does not print the saved secret key, and the hook the add-on registers keeps the saved key when the method is saved with an empty key field, and nothing else.
+- `cscart_texts_test.php` checks the texts: the same keys in English, Romanian and Russian in `database/data.sql`, every text the add-on asks for exists, the "being processed" text asks the buyer not to pay again, and a shop updated by copying the files gets the new texts from the payment script, while a text the shop changed is kept.
+- `uninstall_test.php` checks that uninstalling the add-on deletes its records in the shop's storage.
+- `net_test.php` runs the bundled HTTP clients (`app/addons/mia_pos/payments`) against a local fake API (`fake_server.php` on 127.0.0.1:8099): the payment id is encoded in the URL, an error answer is thrown with its HTTP status as the code, and a request to a server that does not answer ends after about 10 seconds. This part takes about 20 seconds.
 
 ## Running
 
@@ -27,8 +29,8 @@ The last line is `ALL PASSED` and the exit code is 0 when every check passes; a 
 
 What the stubs cannot show is checked by hand on a CS-Cart shop before a release:
 
-- `miaRedirectToCheckout()` during a full outage: with the shop's database stopped, return from a payment to the success URL and to the fail URL. The buyer is sent to the checkout with the English notice "Your payment is being processed. The order status will be updated shortly.", not an error page (with the SEO add-on, `fn_url()` may need the database too).
-- Two presses of "Pay" for one order, the second while the first payment can still be paid, with a MIA POS server that returns the payment of a repeated request: MIA POS has one payment for the order, and both presses lead to its checkout page.
+- `miaRedirectToCheckout()` during a full outage: with the shop's database stopped, return from a payment to the success URL and to the fail URL. The buyer is sent to the checkout with the notice "Your payment is being processed. Please do not pay again. The order status will be updated shortly." in the buyer's language (its title is in English), not an error page (with the SEO add-on, `fn_url()` may need the database too).
+- Two presses of "Pay" for one order, the second while the first payment can still be paid, with a MIA POS server that returns the payment of a repeated request: MIA POS has one payment for the order, and both presses lead to its checkout page. When the second press comes while the first request is still being processed, the checkout shows the notice "try again in a minute", without "Payment failed", and the notice stays until it is closed.
 - The saved amount of a payment. The stubs model `fn_set_storage_data()` and `fn_get_storage_data()` (one value per key, read from the database once per request) and the `storage_data` table; CS-Cart itself was not run. On a shop whose primary currency is not MDL:
   - start a payment and look at `storage_data`: one row with the key `mia_pos_payment_<payment id>`, the order number, the amount in MDL shown on the payment page and the order total;
   - change the MDL rate and then pay: the order is paid;
@@ -37,6 +39,8 @@ What the stubs cannot show is checked by hand on a CS-Cart shop before a release
   - start two payments of one order at different MDL rates: two rows, and paying either one pays the order;
   - start a payment, rename the `storage_data` table, pay and return to the success URL: the buyer sees that the payment is being processed, the order waits and has no staff note; name the table back: the callback MIA POS repeats pays the order (the callbacks in between are answered with an error, as the public key is kept in the same table). The stubs make the storage throw when the database fails;
   - after copying the files over version 1.0.3, the first payment is started and paid without any other step.
+- A change of the Terminal ID: start a payment, change the Terminal ID in the settings, then pay. The order still waits for payment, the PHP error log and the event log have the line about the Terminal ID with `MIA_POS_DEBUG` off, and a new order is paid with the new Terminal ID. Put the first Terminal ID back: the next repeat of the callback completes the first order.
+- The settings page after an update from an earlier version, with the template cache cleared: the key field is empty with the note that the saved key is not shown, the page source has no key, and after saving with the empty field, and again without opening the **Configure** tab, a payment still starts. The stubs do not run CS-Cart's own `fn_update_payment()` and its hook.
 
 ## Data
 
