@@ -19,6 +19,7 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 - Cont MIA POS de la Finergy Tech.
 - CS-Cart versiunea **4.7.2+**.
 - În magazin trebuie configurată moneda MDL (codul MDL, cu cursul față de moneda principală); cumpărătorul plasează comanda în MDL.
+- Cursul MDL se ia din setările magazinului în momentul cererii: nu schimbați cursul MDL cât timp există comenzi care așteaptă o plată MIA POS, altfel suma nu se va potrivi, iar comanda rămâne în așteptare cu o notă pentru personal.
 - PHP 7.2 sau o versiune mai nouă.
 - Extensii PHP activate: **curl**, **json**, **openssl**.
 - Certificat SSL activ pentru tranzacții sigure.
@@ -34,6 +35,7 @@ MIA POS, furnizat de Finergy Tech, permite procesarea sigură a plăților folos
 ## Actualizarea de la versiunea 1.0
 1. Copiați doar dosarele `app/` și `design/` din arhiva nouă peste cele instalate, păstrând căile lor. Nu copiați fișierele README și dosarul `var/` din arhivă în rădăcina web a magazinului: fișierele README ar putea fi citite de oricine, iar modulul folosește fișierele `var/langs` doar la instalare. **Nu** dezinstalați și nu reinstalați modulul: dezinstalarea șterge tabelul `mia_pos_payments`, golește setările metodelor de plată MIA POS și le dezactivează, astfel comenzile în curs își pierd plata MIA POS și nu mai pot fi achitate prin ea.
 2. Versiunea 1.0.1 adaugă variabilele de limbă `mia_pos.text_payment_processing`, `mia_pos.error_order_busy` și `mia_pos.error_payment_start`. Copierea fișierelor nu le adaugă: până când le adăugați în **Administrare** > **Limbi** > **Traduceri**, mesajele apar în engleză în toate limbile. Textele EN, RO și RU sunt în `app/addons/mia_pos/database/data.sql`.
+3. O plată începută pe versiunea 1.0.2 într-un magazin a cărui monedă principală nu este MDL nu se potrivește ca sumă după actualizarea la 1.0.3, iar comanda nu este marcată ca achitată; comanda primește o notă pentru personal. Verificați manual astfel de comenzi și, la nevoie, cereți cumpărătorului să plătească din nou. Este mai bine să actualizați când nu există plăți MIA POS începute, dar neachitate.
 
 ## Setări
 1. **Merchant ID**: Identificatorul unic MIA POS.

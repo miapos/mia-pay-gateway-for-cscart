@@ -430,8 +430,12 @@ function h_cases()
     $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5));
     $c['other_buyer_currency_success_callback_not_applied'] = array($s, h_result(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5), null,
         array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true));
+    // The same order, paid by the amount the order would have in MDL (200.00): the order of another currency is still not paid.
+    $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5));
+    $c['other_buyer_currency_amount_in_mdl_success_callback_not_applied'] = array($s, h_result(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5), null,
+        array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true));
     foreach (array('converted_amount_success_callback', 'converted_amount_other_amount_note', 'no_mdl_rate_success_callback_not_applied',
-        'other_buyer_currency_success_callback_not_applied') as $name) {
+        'other_buyer_currency_success_callback_not_applied', 'other_buyer_currency_amount_in_mdl_success_callback_not_applied') as $name) {
         $c[$name][3] = h_cscart_only($c[$name][3]);
     }
     // A shipped order is paid (OpenCart: the shop's processing statuses; CS-Cart: fn_get_order_paid_statuses()).
