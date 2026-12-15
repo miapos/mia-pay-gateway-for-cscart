@@ -66,4 +66,7 @@ function fn_mia_pos_uninstall()
     $db->query("DELETE FROM ?:language_values WHERE name LIKE '%mia_pos.%'");
 
     $db->query('DROP TABLE IF EXISTS ?:mia_pos_payments');
+
+    // The amounts saved for the payments (miaSaveCreatedAmount()).
+    $db->query("DELETE FROM ?:storage_data WHERE data_key LIKE 'mia\\_pos\\_payment\\_%'");
 }
