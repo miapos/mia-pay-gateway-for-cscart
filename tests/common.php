@@ -123,6 +123,22 @@ function h_api($payId, $status, $amount, $terminal, $orderId)
     return $r;
 }
 
+/**
+ * The scenario state $base with an order whose total (10) is in the shop's primary currency EUR (rate 1) and
+ * whose buyer chose MDL (rate 0.05): CS-Cart's conversion makes the order's amount 200.00 MDL. $changes
+ * replaces fields of the state: 'primary', 'currencies' (code => rate), 'total', 'buyer_currency'.
+ */
+function h_amount_in_mdl_state(array $base, array $changes = array())
+{
+    return $changes + array('primary' => 'EUR', 'currencies' => array('EUR' => 1, 'MDL' => 0.05), 'total' => '10') + $base;
+}
+
+/** The expectation of a scenario for the CS-Cart module alone: it does not apply to the OpenCart one. */
+function h_cscart_only($expectation)
+{
+    return array('cscart' => $expectation, 'opencart' => null);
+}
+
 /** Two bodies for the refusal cases below. */
 function h_forgery($kind)
 {
@@ -395,6 +411,33 @@ function h_cases()
     $c['cancelled_order_expired_callback'] = array($s, $exp, null, array(200, 'cancelled', array(), null, null, true, array('no_note' => true)));
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 1.00, H_T_VIC, 5));
     $c['amount_mismatch_note'] = array($s, $vic, null, array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true));
+    // CS-Cart keeps the order total in the shop's primary currency (here EUR, rate 1); the payment is in MDL
+    // (rate 0.05), so the order's amount is 10 / 0.05 = 200.00 MDL (CS-Cart's conversion, h_amount_in_mdl_state()).
+    $s = h_amount_in_mdl_state($base);
+    $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5));
+    $c['converted_amount_success_callback'] = array($s, h_result(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5), null,
+        array(200, 'paid', array(H_P_VIC), null, null, false, array('marker' => H_P_VIC)));
+    $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5));
+    $c['converted_amount_other_amount_note'] = array($s, h_result(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5), null,
+        array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true, array('notes_count' => 1)));
+    // Without a usable MDL rate, or for an order the buyer placed in another currency, no payment confirms the order,
+    // not even one for the order's total as it is.
+    $s = h_amount_in_mdl_state($base, array('currencies' => array('EUR' => 1)));
+    $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5));
+    $c['no_mdl_rate_success_callback_not_applied'] = array($s, h_result(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5), null,
+        array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true));
+    $s = h_amount_in_mdl_state($base, array('buyer_currency' => 'EUR'));
+    $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5));
+    $c['other_buyer_currency_success_callback_not_applied'] = array($s, h_result(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5), null,
+        array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true));
+    // The same order, paid by the amount the order would have in MDL (200.00): the order of another currency is still not paid.
+    $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5));
+    $c['other_buyer_currency_amount_in_mdl_success_callback_not_applied'] = array($s, h_result(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5), null,
+        array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true));
+    foreach (array('converted_amount_success_callback', 'converted_amount_other_amount_note', 'no_mdl_rate_success_callback_not_applied',
+        'other_buyer_currency_success_callback_not_applied', 'other_buyer_currency_amount_in_mdl_success_callback_not_applied') as $name) {
+        $c[$name][3] = h_cscart_only($c[$name][3]);
+    }
     // A shipped order is paid (OpenCart: the shop's processing statuses; CS-Cart: fn_get_order_paid_statuses()).
     // No MIA POS payment is recorded as paying it: once the API confirms this payment, a possible double payment.
     $s = $base; $s['status'] = 'shipped';
@@ -861,6 +904,17 @@ function h_redirect_cases()
         $c['r_api_other_' . $kind] = array($s, array('pending', array(H_P_VIC), 'checkout', 'error_payment_verification', true,
             array('log' => $line, 'errlog' => $line, 'nowhere' => H_PAYER)));
     }
+    // An order whose total is in the primary currency EUR, paid in MDL (h_amount_in_mdl_state()): the payment
+    // for the converted amount, 200.00, completes the order; the payment for the total itself, 10.00, does not.
+    $s = h_amount_in_mdl_state($base, array('api' => array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5))));
+    $c['r_converted_amount_success'] = array($s, array('paid', array(H_P_VIC), 'success', null));
+    $s = h_amount_in_mdl_state($base, array('debug' => false, 'api' => array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5))));
+    $line = $mismatch . 'amount), order not changed; the shop must check the payment';
+    $c['r_converted_amount_other_amount'] = array($s, array('pending', array(H_P_VIC), 'checkout', 'error_payment_verification', true,
+        array('log' => $line, 'errlog' => $line)));
+    foreach (array('r_converted_amount_success', 'r_converted_amount_other_amount') as $name) {
+        $c[$name][1] = h_cscart_only($c[$name][1]);
+    }
     // The API shows the payment as successful, but the order is not completed otherwise (the status cannot be
     // changed, or the order was closed meanwhile): the buyer has paid, so not an error but the neutral "being
     // processed" message (h_unapplied_success_cases()); the order is not changed.
@@ -1208,6 +1262,37 @@ function h_pay_cases()
     $s = $base; $s['status'] = 'new'; $s['payments'] = array(); $s['create'] = 'ok'; $s['secret'] = 'harness-other-secret';
     $c['p_order_started_with_other_secret'] = array($s, array('pending', 1, array('recorded' => true,
         'return_token' => h_return_token(H_T_VIC, 5, 'harness-other-secret'))));
+    // The payment is in MDL: with another primary currency (the order total in EUR, rate 1, the buyer's MDL rate
+    // 0.05) the amount is the total converted with the shop's MDL rate (h_amount_in_mdl_state()), rounded to
+    // the cent as CS-Cart rounds it; with MDL as the primary currency the total itself.
+    $s = h_amount_in_mdl_state($base); $s['create'] = 'ok';
+    $c['p_amount_converted_to_mdl'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 200.0, 'payment_currency' => 'MDL')));
+    $s = h_amount_in_mdl_state($base, array('total' => '3.3333', 'currencies' => array('EUR' => 1, 'MDL' => 0.6667))); $s['create'] = 'ok';
+    $c['p_amount_converted_rounded_up'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 5.0, 'payment_currency' => 'MDL')));
+    $s = h_amount_in_mdl_state($base, array('total' => '10', 'currencies' => array('EUR' => 1, 'MDL' => 0.3))); $s['create'] = 'ok';
+    $c['p_amount_converted_rounded_down'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 33.33, 'payment_currency' => 'MDL')));
+    $s = $base; $s['create'] = 'ok';
+    $c['p_amount_unchanged_when_mdl_is_primary'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 150.75, 'payment_currency' => 'MDL')));
+    // The shop's MDL rate (or the primary currency's) is missing, zero or not a number, or the buyer chose
+    // another currency: no payment is created, the buyer sees that the currency is not supported, and the log
+    // names the order without any amount.
+    $unusable = array(
+        'p_no_mdl_rate_no_payment' => array('currencies' => array('EUR' => 1)),
+        'p_zero_mdl_rate_no_payment' => array('currencies' => array('EUR' => 1, 'MDL' => 0)),
+        'p_invalid_mdl_rate_no_payment' => array('currencies' => array('EUR' => 1, 'MDL' => 'abc')),
+        'p_negative_mdl_rate_no_payment' => array('currencies' => array('EUR' => 1, 'MDL' => -0.05)),
+        'p_zero_primary_rate_no_payment' => array('currencies' => array('EUR' => 0, 'MDL' => 0.05)),
+        'p_other_buyer_currency_no_payment' => array('buyer_currency' => 'EUR'),
+    );
+    foreach ($unusable as $name => $changes) {
+        $s = h_amount_in_mdl_state($base, $changes + array('total' => '12.34')); $s['create'] = 'ok';
+        $c[$name] = array($s, array('pending', 0, array('shown' => 'error_currency_not_supported', 'recorded' => false, 'no_changes' => true,
+            'log' => 'Payment for order ID 5 not created', 'nowhere' => '12.34')));
+    }
+    foreach (array_merge(array_keys($unusable), array('p_amount_converted_to_mdl', 'p_amount_converted_rounded_up', 'p_amount_converted_rounded_down',
+        'p_amount_unchanged_when_mdl_is_primary')) as $name) {
+        $c[$name][1] = h_cscart_only($c[$name][1]);
+    }
     // Without the secret key no payment starts, and the buyer gets a text of the module (CS-Cart: not
     // configured; OpenCart: its API client is not set up without the key).
     $s = $base; $s['create'] = 'ok'; $s['secret'] = '';

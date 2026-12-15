@@ -96,7 +96,8 @@ function h_customer_notes_clean($r)
  * released: the order lock was taken and no lock is left held; rebuilds: the order rebuilt from a cart
  * (CS-Cart); cart_users: the buyers whose cart was read (CS-Cart); method_loads: payment methods loaded
  * (CS-Cart); token_nowhere: the return token of the payment start is in no log, nothing the buyer is shown and
- * no order history entry; return_token: the token the success and fail URLs of every createPayment request
+ * no order history entry; payment_amount, payment_currency: the amount and the currency of the first
+ * createPayment request; return_token: the token the success and fail URLs of every createPayment request
  * carry, and the payment is saved with (a saved payment required when recorded is true). Checked for every case: no log, nothing the buyer is shown and no order history entry holds the
  * statement of a database error (the buyer's e-mail and the token in it) or the buyer's e-mail from a mail error.
  */
@@ -195,6 +196,17 @@ function h_extras_ok($r, $x, $plugin)
         $saved = isset($r['saved_tokens']) ? $r['saved_tokens'] : array();
         if (($saved && array_values(array_unique($saved)) !== array($x['return_token'])) || (!$saved && !empty($x['recorded']))) {
             $bad[] = 'return tokens saved ' . json_encode($saved);
+        }
+    }
+    if (isset($x['payment_amount']) || isset($x['payment_currency'])) {
+        // The first createPayment request: its amount (a whole one comes back from JSON as an integer) and currency.
+        $request = isset($r['create_payloads'][0]) ? $r['create_payloads'][0] : array();
+        if (isset($x['payment_amount']) && (!isset($request['amount']) || !is_numeric($request['amount'])
+            || (float)$request['amount'] !== (float)$x['payment_amount'])) {
+            $bad[] = 'payment amount ' . json_encode(isset($request['amount']) ? $request['amount'] : null);
+        }
+        if (isset($x['payment_currency']) && (!isset($request['currency']) || $request['currency'] !== $x['payment_currency'])) {
+            $bad[] = 'payment currency ' . json_encode(isset($request['currency']) ? $request['currency'] : null);
         }
     }
     if (!empty($x['token_nowhere'])) {

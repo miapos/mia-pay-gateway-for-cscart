@@ -89,7 +89,16 @@ $GLOBALS['H'] = array(
     'lang_params' => array(),
     'cart_users' => array(),
     'rebuilds' => 0,
+    // The order total as CS-Cart keeps it, in the shop's primary currency, and the currency the buyer chose.
+    'total' => isset($state['total']) ? $state['total'] : '150.75',
+    'buyer_currency' => isset($state['buyer_currency']) ? $state['buyer_currency'] : 'MDL',
+    // The shop's currencies (code => data): by default MDL is the primary currency, with the rate 1.
+    'currencies' => array(),
 );
+foreach (isset($state['currencies']) ? $state['currencies'] : array('MDL' => 1) as $code => $coefficient) {
+    $GLOBALS['H']['currencies'][$code] = array('currency_code' => $code, 'coefficient' => $coefficient, 'decimals' => 2);
+}
+define('CART_PRIMARY_CURRENCY', isset($state['primary']) ? $state['primary'] : 'MDL');
 if ($isContract) {
     // The guide's test key, as if fetched from MIA POS a moment ago: signatures are checked with it, and one that
     // does not match does not make the add-on fetch the key again.
@@ -171,7 +180,8 @@ function fn_get_order_info($order_id)
     $H = $GLOBALS['H'];
     $payment_id = $H['mia_order'] ? $H['method'] : 9;
     return array(
-        'order_id' => $H['order'], 'status' => $H['status'], 'total' => '150.75', 'user_id' => $H['user_id'],
+        'order_id' => $H['order'], 'status' => $H['status'], 'total' => $H['total'], 'user_id' => $H['user_id'],
+        'secondary_currency' => $H['buyer_currency'],
         'payment_id' => $payment_id,
         'payment_method' => array('processor_params' => h_method_params($payment_id)),
         'payment_info' => $H['marker'] !== '' ? array('transaction_id' => $H['marker']) : array(),
@@ -377,6 +387,16 @@ class H_CsDb
 \Tygh\Tygh::$app['db'] = new H_CsDb();
 
 function fn_get_notification_rules($a) { return array(); }
+/**
+ * CS-Cart's conversion between two of the shop's currencies, with its formula: the price divided by the ratio of
+ * the rates of the target and the source currency, rounded to the decimals of the target currency (2 by default).
+ */
+function fn_format_price_by_currency($price, $currency_from = CART_PRIMARY_CURRENCY, $currency_to = 'MDL')
+{
+    $currencies = \Tygh\Registry::get('currencies');
+    $price = $price / ($currencies[$currency_to]['coefficient'] / $currencies[$currency_from]['coefficient']);
+    return round($price, isset($currencies[$currency_to]['decimals']) ? $currencies[$currency_to]['decimals'] : 2);
+}
 // [carts, search parameters], as CS-Cart returns them; the buyers whose cart is read are recorded.
 function fn_get_carts($p)
 {
@@ -487,7 +507,7 @@ register_shutdown_function('h_finish');
 define('AREA', 'C');
 if ($isPay) {
     // Payment start: the script runs processPaymentRequest($order_info, $processor_data) on include.
-    $order_info = fn_get_order_info($GLOBALS['H']['order']) + array('secondary_currency' => 'MDL', 'firstname' => 'A', 'lastname' => 'B', 'phone' => '+37369000000', 'email' => 'a@example.invalid');
+    $order_info = fn_get_order_info($GLOBALS['H']['order']) + array('firstname' => 'A', 'lastname' => 'B', 'phone' => '+37369000000', 'email' => 'a@example.invalid');
     $processor_data = array('processor_params' => h_params($GLOBALS['H']['secret']) + array('language' => 'ro', 'payment_type' => 'qr', 'direct_redirect' => 'N'));
 } else {
     define('PAYMENT_NOTIFICATION', true);

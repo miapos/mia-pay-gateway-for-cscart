@@ -2,7 +2,7 @@
 
 Integrate the **MIA POS** payment system into your CS-Cart store to accept online payments via QR codes and Request to Pay (RTP).
 
-Version 1.0.2
+Version 1.0.3
 
 ## Description
 
@@ -18,6 +18,8 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 ## Requirements
 - MIA POS account registration with Finergy Tech.
 - CS-Cart version **4.7.2+**.
+- The MDL currency must be set up in the store (code MDL, with its rate to the primary currency); the buyer places the order in MDL.
+- The MDL rate is taken from the store settings at the moment of the request: do not change the MDL rate while there are orders waiting for a MIA POS payment, otherwise the amount will not match, and the order stays pending with a note for the staff.
 - PHP 7.2 or higher.
 - Enabled PHP extensions: **curl**, **json**, **openssl**.
 - Active SSL certificate for secure transactions.
@@ -33,6 +35,7 @@ MIA POS, provided by Finergy Tech, allows secure payment processing using QR cod
 ## Updating from version 1.0
 1. Copy only the `app/` and `design/` folders of the new archive over the installed ones, keeping their paths. Do not copy the README files or the `var/` folder of the archive into the shop's web root: the README files would be readable by anyone, and the add-on uses the `var/langs` files only at installation. Do **not** uninstall and reinstall the add-on: uninstalling drops the `mia_pos_payments` table, clears the settings of the MIA POS payment methods and disables them, so the orders in progress lose their MIA POS payment and can no longer be paid by it.
 2. Version 1.0.1 adds the language variables `mia_pos.text_payment_processing`, `mia_pos.error_order_busy` and `mia_pos.error_payment_start`. Copying the files does not add them: until you add them in **Administration** > **Languages** > **Translations**, the messages show in English in every language. The EN, RO and RU texts are in `app/addons/mia_pos/database/data.sql`.
+3. A payment started on version 1.0.2 in a store whose primary currency is not MDL does not match by amount after the update to 1.0.3, and the order is not marked paid; the order gets a note for the staff. Check such orders manually and, if needed, ask the buyer to pay again. It is best to update when there are no started but unpaid MIA POS payments.
 
 ## Settings
 1. **Merchant ID**: Your unique MIA POS merchant identifier.
@@ -55,6 +58,10 @@ Callbacks refused before the signature check are written to the shop's event log
 3. Verify callback notifications for successful and failed payments.
 
 ## Changelog
+
+### 1.0.3
+- The MIA POS payment amount is now in MDL: when the store's primary currency is not MDL, the order total is converted with the MDL exchange rate set in the store, and the same amount is checked when the payment is confirmed.
+- An order without a usable MDL rate (the currency is missing or its rate is zero or invalid) is not paid with this method: no payment is created and the buyer sees the message that the currency is not supported.
 
 ### 1.0.2
 - When the buyer starts the payment for the same order again (presses the pay button twice or pays from a second tab), the add-on sends MIA POS the same request, so while the earlier payment can still be paid the buyer gets that payment instead of a second one. This needs a MIA POS server that returns the payment of a repeated request; a server without that rule creates a new payment, as before.
