@@ -71,3 +71,33 @@ function fn_mia_pos_uninstall()
     // (miaSaveCreatedAmount()), the MIA POS public key and the times of the logged refusals.
     $db->query("DELETE FROM ?:storage_data WHERE data_key LIKE 'mia\\_pos\\_%'");
 }
+
+/**
+ * Hook update_payment_pre, before CS-Cart saves a payment method. The settings page does not contain the saved
+ * secret key, and the settings are replaced as a whole: a MIA POS payment method sent with an empty key keeps the
+ * one it has. A key is not taken over from or for another processor.
+ *
+ * @param array $payment_data The sent data of the payment method.
+ * @param int   $payment_id   The payment method, 0 for a new one.
+ *
+ * @return void
+ */
+function fn_mia_pos_update_payment_pre(&$payment_data, $payment_id)
+{
+    if (empty($payment_id) || !isset($payment_data['processor_params']) || !is_array($payment_data['processor_params'])) {
+        return;
+    }
+    $key = isset($payment_data['processor_params']['secret_key']) ? $payment_data['processor_params']['secret_key'] : '';
+    if (is_string($key) && trim($key) !== '') {
+        return;
+    }
+    $saved = fn_get_processor_data($payment_id);
+    if (!isset($saved['processor_script'], $saved['processor_params']['secret_key']) || $saved['processor_script'] !== 'mia_pos.php'
+        || $saved['processor_params']['secret_key'] === '') {
+        return;
+    }
+    if (isset($payment_data['processor_id']) && (int)$payment_data['processor_id'] !== (int)$saved['processor_id']) {
+        return;
+    }
+    $payment_data['processor_params']['secret_key'] = $saved['processor_params']['secret_key'];
+}

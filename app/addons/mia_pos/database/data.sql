@@ -33,6 +33,10 @@ INSERT INTO ?:language_values (lang_code, name, value) VALUES
     ('ro', 'mia_pos.secret_key_description', 'Cheia secretă pentru autentificarea API.'),
     ('ru', 'mia_pos.secret_key_description', 'Секретный ключ для аутентификации API.'),
 
+    ('en', 'mia_pos.secret_key_saved', 'The saved key is not shown. Leave the field empty to keep it.'),
+    ('ro', 'mia_pos.secret_key_saved', 'Cheia salvată nu se afișează. Lăsați câmpul gol pentru a o păstra.'),
+    ('ru', 'mia_pos.secret_key_saved', 'Сохранённый ключ не показывается. Оставьте поле пустым, чтобы не менять его.'),
+
     ('en', 'mia_pos.terminal_id', 'Terminal ID'),
     ('ro', 'mia_pos.terminal_id', 'ID Terminal'),
     ('ru', 'mia_pos.terminal_id', 'ID Терминала'),
