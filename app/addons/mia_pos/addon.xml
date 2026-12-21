@@ -4,7 +4,7 @@
     <version>1.0.5</version>
     <compatibility>
         <core_version>
-            <min>4.1.1</min>
+            <min>4.7.2</min>
         </core_version>
         <php_extensions>
             <curl>

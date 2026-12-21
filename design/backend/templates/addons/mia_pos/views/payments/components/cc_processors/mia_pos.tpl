@@ -1,4 +1,4 @@
-{if $addons.mia_pos.status == "ObjectStatuses::DISABLED"|enum}
+{if $addons.mia_pos.status == "D"}
     <div class="alert alert-block">
         <p>
             {__("mia_pos.addon_is_disabled")}
