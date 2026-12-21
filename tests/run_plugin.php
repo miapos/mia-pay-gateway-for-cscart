@@ -98,7 +98,9 @@ function h_customer_notes_clean($r)
  * (CS-Cart); token_nowhere: the return token of the payment start is in no log, nothing the buyer is shown and
  * no order history entry; payment_amount, payment_currency: the amount and the currency of the first
  * createPayment request; return_token: the token the success and fail URLs of every createPayment request
- * carry, and the payment is saved with (a saved payment required when recorded is true). Checked for every case: no log, nothing the buyer is shown and no order history entry holds the
+ * carry, and the payment is saved with (a saved payment required when recorded is true); created: every amount
+ * saved for a payment (CS-Cart), payment id => [amount, order total, order]. Checked for every case: an amount
+ * is saved only while the order lock is held, no log, nothing the buyer is shown and no order history entry holds the
  * statement of a database error (the buyer's e-mail and the token in it) or the buyer's e-mail from a mail error.
  */
 function h_extras_ok($r, $x, $plugin)
@@ -197,6 +199,12 @@ function h_extras_ok($r, $x, $plugin)
         if (($saved && array_values(array_unique($saved)) !== array($x['return_token'])) || (!$saved && !empty($x['recorded']))) {
             $bad[] = 'return tokens saved ' . json_encode($saved);
         }
+    }
+    if (isset($x['created']) && $r['created'] !== $x['created']) {
+        $bad[] = 'amounts saved ' . json_encode($r['created']);
+    }
+    if (!empty($r['created_held']) && min($r['created_held']) < 1) {
+        $bad[] = 'an amount saved without the order lock';
     }
     if (isset($x['payment_amount']) || isset($x['payment_currency'])) {
         // The first createPayment request: its amount (a whole one comes back from JSON as an integer) and currency.

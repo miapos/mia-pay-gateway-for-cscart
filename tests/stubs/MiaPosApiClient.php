@@ -19,6 +19,12 @@ class MiaPosApiClient
         if ($mode === 'ok') {
             return array('paymentId' => H_P_NEW, 'checkoutPage' => 'https://checkout.invalid/' . H_P_NEW);
         }
+        if ($mode === 'ok_long_id') {
+            return array('paymentId' => str_repeat('a', 41), 'checkoutPage' => 'https://checkout.invalid/long');
+        }
+        if ($mode === 'ok_capitals') {
+            return array('paymentId' => strtoupper(H_P_HEX), 'checkoutPage' => 'https://checkout.invalid/' . H_P_HEX);
+        }
         if ($mode === 'error_echoing_urls') {
             // A validation answer that quotes the request's URLs, with the return token in them.
             throw new Exception("HTTP Error: 400, Response: {\"errorCode\":\"VALIDATION_ERROR\",\"errorMessage\":\"Field 'successUrl' with value '"

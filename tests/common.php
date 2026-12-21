@@ -12,6 +12,8 @@ define('H_P_ATT', '22222222-2222-4222-8222-222222222222');
 define('H_P_OLD', '33333333-3333-4333-8333-333333333333');
 define('H_P_UNK', '44444444-4444-4444-8444-444444444444');
 define('H_P_NEW', '55555555-5555-4555-8555-555555555555');
+// A payment id with letters, as MIA POS may write them in another case.
+define('H_P_HEX', 'abcdef12-abcd-4bcd-8bcd-abcdefabcdef');
 // A transaction id the buyer posted with the order: no MIA POS payment has it.
 define('H_P_PLANTED', '77777777-7777-4777-8777-777777777777');
 // A payment id with a word the plugins cut exception texts at: a log line that names it keeps its tail.
@@ -139,6 +141,88 @@ function h_cscart_only($expectation)
     return array('cscart' => $expectation, 'opencart' => null);
 }
 
+/**
+ * CS-Cart, callbacks of payments whose amount was saved when they were started: 200.00 MDL for the order total
+ * 10.00 EUR at the MDL rate 0.05 (h_amount_in_mdl_state()). The payment is checked against the saved amount and
+ * the order total against the saved total, whatever the MDL rate is now. $detail is the staff note up to the
+ * detail. [case name => [state, callback result, expectation]]
+ */
+function h_created_amount_cases(array $base, $detail)
+{
+    $created = array('created' => array(H_P_VIC => array('200.00', '10.00')));
+    $otherRate = array('currencies' => array('EUR' => 1, 'MDL' => 0.04)); // 250.00 MDL for the order now
+    $noRate = array('currencies' => array('EUR' => 1));
+    $paid = array(200, 'paid', array(H_P_VIC), null, null, false, array('marker' => H_P_VIC, 'no_note' => true));
+    // Case name => [changes of the state, amount paid, expectation (a text: the detail of the staff note)].
+    $cases = array(
+        'created_amount_rate_changed' => array($created + $otherRate, 200.00, $paid),
+        'created_amount_mdl_disabled' => array($created + $noRate, 200.00, $paid),
+        'created_amount_other_amount' => array($created, 10.00, '10.00 MDL, the payment was created for 200.00 MDL'),
+        // The order's amount at the rate of now is not the one the payment was created for.
+        'created_amount_paid_amount_of_rate_now' => array($created + $otherRate, 250.00, '250.00 MDL, the payment was created for 200.00 MDL'),
+        'created_amount_total_changed' => array($created + array('total' => '12'), 200.00, 'the order total is 12.00 now and was 10.00 when the payment was created'),
+        // The order total is another one, although it makes the same amount in MDL at the rate of now.
+        'created_amount_total_and_rate_changed' => array($created + array('total' => '20', 'currencies' => array('EUR' => 1, 'MDL' => 0.1)), 200.00,
+            'the order total is 20.00 now and was 10.00 when the payment was created'),
+        'created_amount_of_other_order' => array(array('created' => array(H_P_VIC => array('200.00', '10.00', 6))), 200.00, 'the amount saved for the payment is of another order'),
+        // Only another payment of the order has a saved amount: this one was started before amounts were saved.
+        'created_amount_of_other_payment_rate_now' => array(array('created' => array(H_P_OLD => array('150.00', '7.50'))), 200.00, $paid),
+        // The database fails reading the saved amount: no other check instead, MIA POS retries.
+        'created_amount_read_fails' => array($created + array('created_fails' => 'read'), 200.00,
+            array(500, 'pending', array(H_P_VIC), null, null, true, array('no_note' => true, 'released' => true))),
+        // An order this payment has paid is not checked again, also when its total has changed since.
+        'created_amount_paid_order_total_changed' => array($created + $otherRate + array('total' => '12', 'status' => 'paid', 'paid_by' => H_P_VIC), 200.00,
+            array(200, 'paid', array(H_P_VIC), null, null, true, array('no_note' => true))),
+        'no_created_amount_paid_order_rate_changed' => array($otherRate + array('status' => 'paid', 'paid_by' => H_P_VIC), 200.00,
+            array(200, 'paid', array(H_P_VIC), null, null, true, array('no_note' => true))),
+        // Started before amounts were saved: checked against the order's amount at the rate of now.
+        'no_created_amount_rate_changed' => array($otherRate, 200.00, '200.00 MDL, no amount is saved for the payment and the order total is 250.00 MDL at the current rate'),
+    );
+    foreach (array('not_json' => '{"order":5,"amount":"200', 'no_amount' => '{"order":5,"total":"10.00"}', 'no_total' => '{"order":5,"amount":"200.00"}',
+        'no_order' => '{"amount":"200.00","total":"10.00"}', 'amount_not_a_number' => '{"order":5,"amount":"abc","total":"10.00"}',
+        'amount_cut' => '{"order":5,"amount":"200.0","total":"10.00"}', 'not_an_object' => '200.00') as $kind => $text) {
+        $cases['created_amount_damaged_' . $kind] = array(array('created' => array(H_P_VIC => $text)), 200.00, 'the amount saved for the payment is damaged');
+    }
+    $c = array();
+    foreach ($cases as $name => $case) {
+        $s = h_amount_in_mdl_state($base, $case[0] + array('api' => array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', $case[1], H_T_VIC, 5))));
+        $c[$name] = array($s, h_result(H_P_VIC, 'SUCCESS', $case[1], H_T_VIC, 5), is_array($case[2]) ? $case[2]
+            : array(200, 'pending', array(H_P_VIC), $detail . $case[2], null, true, array('notes_count' => 1, 'log' => $detail . $case[2], 'errlog' => $detail . $case[2])));
+    }
+    // The terminal, the order and the currency of the API answer are checked as before.
+    foreach (array('terminal' => array('terminalId' => H_T_ATT), 'order' => array('orderId' => '6'), 'currency' => array('currency' => 'EUR')) as $kind => $change) {
+        $s = h_amount_in_mdl_state($base, $created + array('api' => array(H_P_VIC => $change + h_api(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5))));
+        $c['created_amount_other_' . $kind] = array($s, h_result(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5),
+            array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true, array('notes_count' => 1)));
+    }
+    // Also for an order this payment is recorded as having paid.
+    $s = h_amount_in_mdl_state($base, $created + array('status' => 'paid', 'paid_by' => H_P_VIC,
+        'api' => array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 200.00, H_T_ATT, 5))));
+    $c['created_amount_paid_order_other_terminal'] = array($s, h_result(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5),
+        array(200, 'paid', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true, array('notes_count' => 1)));
+    // The payment id written in another letter case is the same payment.
+    $s = h_amount_in_mdl_state($base, $otherRate + array('payments' => array(H_P_HEX), 'created' => array(H_P_HEX => array('200.00', '10.00')),
+        'api' => array(H_P_HEX => h_api(strtoupper(H_P_HEX), 'SUCCESS', 200.00, H_T_VIC, 5))));
+    $c['created_amount_payment_id_in_other_case'] = array($s, h_result(strtoupper(H_P_HEX), 'SUCCESS', 200.00, H_T_VIC, 5),
+        array(200, 'paid', array(H_P_HEX), null, null, false, array('no_note' => true)));
+    // A staff note of an earlier callback, without the detail, is not added again.
+    $s = h_amount_in_mdl_state($base, $created + array('total' => '12', 'api' => array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5)),
+        'notes' => array('MIA POS: payment ' . H_P_VIC . ' received but not applied (terminal, order, amount or currency differ) - check manually')));
+    $c['created_amount_note_once'] = array($s, h_result(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5),
+        array(200, 'pending', array(H_P_VIC), null, null, true, array('notes_count' => 1, 'no_log' => 'received but not applied')));
+    // An earlier payment of the order, started at another rate, has its own amount: 250.00 MDL; the order's
+    // latest one 200.00 MDL.
+    $s = h_amount_in_mdl_state($base, array('payments' => array(H_P_OLD, H_P_VIC),
+        'created' => array(H_P_OLD => array('250.00', '10.00'), H_P_VIC => array('200.00', '10.00')),
+        'api' => array(H_P_OLD => h_api(H_P_OLD, 'SUCCESS', 250.00, H_T_VIC, 5))));
+    $c['created_amount_earlier_payment'] = array($s, h_result(H_P_OLD, 'SUCCESS', 250.00, H_T_VIC, 5),
+        array(200, 'paid', array(H_P_OLD), null, null, false, array('marker' => H_P_OLD, 'no_note' => true)));
+    $s['total'] = '12';
+    $c['created_amount_earlier_payment_total_changed'] = array($s, h_result(H_P_OLD, 'SUCCESS', 250.00, H_T_VIC, 5),
+        array(200, 'pending', array(H_P_OLD), $detail . 'the order total is 12.00 now and was 10.00 when the payment was created', null, true, array('notes_count' => 1)));
+    return $c;
+}
+
 /** Two bodies for the refusal cases below. */
 function h_forgery($kind)
 {
@@ -226,7 +310,9 @@ function h_saved_token(array $state, $i)
  * the named locks with it; 'persistent': the tables fail, the named locks still work). down_at_token: down
  * from the return's token read on. 'log_fails': the shop's
  * log (CS-Cart its database log, OpenCart its log file) fails for every entry, or, a number, for every entry
- * after that many.
+ * after that many. CS-Cart: 'created', the amounts saved for the payments when they were started, payment id =>
+ * [amount in MDL, order total, order (5)] or the text saved; 'created_fails': read or write, the shop's storage
+ * fails for these amounts; 'mdl_decimals': the decimals of the shop's MDL currency.
  * Expectation: (code, status, api calls, optional note substring, optional stored id, optional no status change,
  * optional extras, see h_extras_ok()); per plugin where they differ, null for a plugin the case does not apply to.
  */
@@ -418,18 +504,20 @@ function h_cases()
     $c['converted_amount_success_callback'] = array($s, h_result(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5), null,
         array(200, 'paid', array(H_P_VIC), null, null, false, array('marker' => H_P_VIC)));
     $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5));
+    $detail = '(terminal, order, amount or currency differ) - check manually: amount: ';
     $c['converted_amount_other_amount_note'] = array($s, h_result(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5), null,
-        array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true, array('notes_count' => 1)));
+        array(200, 'pending', array(H_P_VIC), 'received but not applied ' . $detail . '10.00 MDL, no amount is saved for the payment and the order total is 200.00 MDL at the current rate', null, true,
+            array('notes_count' => 1, 'log' => $detail . '10.00 MDL', 'errlog' => $detail . '10.00 MDL')));
     // Without a usable MDL rate, or for an order the buyer placed in another currency, no payment confirms the order,
     // not even one for the order's total as it is.
     $s = h_amount_in_mdl_state($base, array('currencies' => array('EUR' => 1)));
     $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5));
     $c['no_mdl_rate_success_callback_not_applied'] = array($s, h_result(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5), null,
-        array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true));
+        array(200, 'pending', array(H_P_VIC), $detail . 'no amount is saved for the payment and the shop has no usable MDL exchange rate', null, true));
     $s = h_amount_in_mdl_state($base, array('buyer_currency' => 'EUR'));
     $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5));
     $c['other_buyer_currency_success_callback_not_applied'] = array($s, h_result(H_P_VIC, 'SUCCESS', 10.00, H_T_VIC, 5), null,
-        array(200, 'pending', array(H_P_VIC), 'received but not applied (terminal, order, amount or currency differ)', null, true));
+        array(200, 'pending', array(H_P_VIC), $detail . 'no amount is saved for the payment and the order is not in MDL', null, true));
     // The same order, paid by the amount the order would have in MDL (200.00): the order of another currency is still not paid.
     $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5));
     $c['other_buyer_currency_amount_in_mdl_success_callback_not_applied'] = array($s, h_result(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5), null,
@@ -437,6 +525,9 @@ function h_cases()
     foreach (array('converted_amount_success_callback', 'converted_amount_other_amount_note', 'no_mdl_rate_success_callback_not_applied',
         'other_buyer_currency_success_callback_not_applied', 'other_buyer_currency_amount_in_mdl_success_callback_not_applied') as $name) {
         $c[$name][3] = h_cscart_only($c[$name][3]);
+    }
+    foreach (h_created_amount_cases($base, $detail) as $name => $case) {
+        $c[$name] = array($case[0], $case[1], null, h_cscart_only($case[2]));
     }
     // A shipped order is paid (OpenCart: the shop's processing statuses; CS-Cart: fn_get_order_paid_statuses()).
     // No MIA POS payment is recorded as paying it: once the API confirms this payment, a possible double payment.
@@ -912,7 +1003,26 @@ function h_redirect_cases()
     $line = $mismatch . 'amount), order not changed; the shop must check the payment';
     $c['r_converted_amount_other_amount'] = array($s, array('pending', array(H_P_VIC), 'checkout', 'error_payment_verification', true,
         array('log' => $line, 'errlog' => $line)));
-    foreach (array('r_converted_amount_success', 'r_converted_amount_other_amount') as $name) {
+    // The payment's amount was saved when it was started: the return is checked as the callback is
+    // (h_created_amount_cases()).
+    $created = array('debug' => false, 'created' => array(H_P_VIC => array('200.00', '10.00')),
+        'api' => array(H_P_VIC => h_api(H_P_VIC, 'SUCCESS', 200.00, H_T_VIC, 5)));
+    $c['r_created_amount_rate_changed'] = array(h_amount_in_mdl_state($base, $created + array('currencies' => array('EUR' => 1, 'MDL' => 0.04))),
+        array('paid', array(H_P_VIC), 'success', null));
+    $c['r_created_amount_mdl_disabled'] = array(h_amount_in_mdl_state($base, $created + array('currencies' => array('EUR' => 1))),
+        array('paid', array(H_P_VIC), 'success', null));
+    $c['r_created_amount_paid_order_total_changed'] = array(h_amount_in_mdl_state($base, $created + array('total' => '12', 'lock' => 'concurrent_paid', 'concurrent_payer' => H_P_VIC)),
+        array('paid', array(H_P_VIC), 'success', null, true, array('no_note' => true)));
+    $detail = $line . ': amount: the order total is 12.00 now and was 10.00 when the payment was created';
+    $c['r_created_amount_total_changed'] = array(h_amount_in_mdl_state($base, $created + array('total' => '12')),
+        array('pending', array(H_P_VIC), 'checkout', 'error_payment_verification', true, array('log' => $detail, 'errlog' => $detail)));
+    $c['r_created_amount_read_fails'] = array(h_amount_in_mdl_state($base, $created + array('created_fails' => 'read')),
+        array('pending', array(H_P_VIC), 'checkout', 'text_payment_processing', true, array('released' => true)));
+    $detail = $line . ': amount: no amount is saved for the payment and the shop has no usable MDL exchange rate';
+    $c['r_no_created_amount_no_mdl_rate'] = array(h_amount_in_mdl_state($base, array('created' => array(), 'currencies' => array('EUR' => 1)) + $created),
+        array('pending', array(H_P_VIC), 'checkout', 'error_payment_verification', true, array('log' => $detail, 'errlog' => $detail)));
+    foreach (array('r_converted_amount_success', 'r_converted_amount_other_amount', 'r_created_amount_rate_changed', 'r_created_amount_mdl_disabled',
+        'r_created_amount_paid_order_total_changed', 'r_created_amount_total_changed', 'r_created_amount_read_fails', 'r_no_created_amount_no_mdl_rate') as $name) {
         $c[$name][1] = h_cscart_only($c[$name][1]);
     }
     // The API shows the payment as successful, but the order is not completed otherwise (the status cannot be
@@ -1266,17 +1376,61 @@ function h_pay_cases()
     // 0.05) the amount is the total converted with the shop's MDL rate (h_amount_in_mdl_state()), rounded to
     // the cent as CS-Cart rounds it; with MDL as the primary currency the total itself.
     $s = h_amount_in_mdl_state($base); $s['create'] = 'ok';
-    $c['p_amount_converted_to_mdl'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 200.0, 'payment_currency' => 'MDL')));
+    $c['p_amount_converted_to_mdl'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 200.0, 'payment_currency' => 'MDL',
+        'created' => array(H_P_NEW => array('200.00', '10.00', 5)))));
     $s = h_amount_in_mdl_state($base, array('total' => '3.3333', 'currencies' => array('EUR' => 1, 'MDL' => 0.6667))); $s['create'] = 'ok';
-    $c['p_amount_converted_rounded_up'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 5.0, 'payment_currency' => 'MDL')));
+    $c['p_amount_converted_rounded_up'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 5.0, 'payment_currency' => 'MDL',
+        'created' => array(H_P_NEW => array('5.00', '3.33', 5)))));
     $s = h_amount_in_mdl_state($base, array('total' => '10', 'currencies' => array('EUR' => 1, 'MDL' => 0.3))); $s['create'] = 'ok';
     $c['p_amount_converted_rounded_down'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 33.33, 'payment_currency' => 'MDL')));
     $s = $base; $s['create'] = 'ok';
-    $c['p_amount_unchanged_when_mdl_is_primary'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 150.75, 'payment_currency' => 'MDL')));
-    // The shop's MDL rate (or the primary currency's) is missing, zero or not a number, or the buyer chose
-    // another currency: no payment is created, the buyer sees that the currency is not supported, and the log
-    // names the order without any amount.
+    $c['p_amount_unchanged_when_mdl_is_primary'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 150.75, 'payment_currency' => 'MDL',
+        'created' => array(H_P_NEW => array('150.75', '150.75', 5)))));
+    $s = h_amount_in_mdl_state($base, array('mdl_decimals' => 0, 'currencies' => array('EUR' => 1, 'MDL' => 0.3))); $s['create'] = 'ok';
+    $c['p_amount_converted_mdl_without_decimals'] = array($s, array('pending', 1, array('recorded' => true, 'payment_amount' => 33.0,
+        'created' => array(H_P_NEW => array('33.00', '10.00', 5)))));
+    // The amount is saved with the order and its total for the payment MIA POS answers with, beside the amounts of
+    // the order's earlier payments.
+    $earlier = array(H_P_VIC => array('150.00', '7.50', 5));
+    $c['p_created_amount_saved'] = array(h_amount_in_mdl_state($base, array('create' => 'ok', 'created' => $earlier)),
+        array('pending', 1, array('recorded' => true, 'created' => $earlier + array(H_P_NEW => array('200.00', '10.00', 5)))));
+    // MIA POS answers with a payment started before: the same amount is saved with the order total of now, another
+    // amount or order is not replaced (a line in the log, no values).
+    $kept = 'already has another saved amount, which is kept';
+    foreach (array(
+        'same_amount' => array(array('200.00', '10.00', 5), array('200.00', '20.00', 5), array('no_log' => $kept)),
+        'other_amount_kept' => array(array('150.00', '10.00', 5), array('150.00', '10.00', 5), array('log' => $kept, 'errlog' => $kept)),
+        'other_order_kept' => array(array('200.00', '10.00', 6), array('200.00', '10.00', 6), array('log' => $kept, 'errlog' => $kept)),
+        'damaged_kept' => array('{"order":5', '{"order":5', array('log' => $kept, 'errlog' => $kept)),
+    ) as $kind => $records) {
+        $c['p_created_amount_again_' . $kind] = array(h_amount_in_mdl_state($base, array('create' => 'ok', 'created' => array(H_P_NEW => $records[0]),
+            'total' => '20', 'currencies' => array('EUR' => 1, 'MDL' => 0.1))),
+            array('pending', 1, array('recorded' => true, 'payment_amount' => 200.0, 'created' => array(H_P_NEW => $records[1])) + $records[2]));
+    }
+    // The amount cannot be saved: the payment goes on, with a line in the log.
+    $notSaved = 'could not be saved, the payment will be checked against the order total at the MDL rate of that moment';
+    foreach (array('write' => array('created_fails' => 'write'), 'read' => array('created_fails' => 'read')) as $kind => $change) {
+        $c['p_created_amount_' . $kind . '_fails'] = array(h_amount_in_mdl_state($base, $change + array('create' => 'ok')),
+            array('pending', 1, array('recorded' => true, 'created' => array(), 'released' => true, 'log' => $notSaved, 'errlog' => $notSaved)));
+    }
+    $c['p_created_amount_long_payment_id'] = array(h_amount_in_mdl_state($base, array('create' => 'ok_long_id')),
+        array('pending', 1, array('recorded' => false, 'created' => array(), 'log' => $notSaved, 'errlog' => $notSaved)));
+    $c['p_created_amount_payment_id_in_capitals'] = array(h_amount_in_mdl_state($base, array('create' => 'ok_capitals')),
+        array('pending', 1, array('recorded' => false, 'created' => array(H_P_HEX => array('200.00', '10.00', 5)))));
+    $c['p_created_amount_order_busy'] = array(h_amount_in_mdl_state($base, array('create' => 'ok', 'lock' => 'busy')),
+        array('pending', 1, array('recorded' => false, 'created' => array())));
+    foreach (array('p_amount_converted_mdl_without_decimals', 'p_created_amount_saved', 'p_created_amount_again_same_amount', 'p_created_amount_again_other_amount_kept',
+        'p_created_amount_again_other_order_kept', 'p_created_amount_again_damaged_kept', 'p_created_amount_write_fails', 'p_created_amount_read_fails',
+        'p_created_amount_long_payment_id', 'p_created_amount_payment_id_in_capitals', 'p_created_amount_order_busy') as $name) {
+        $c[$name][1] = h_cscart_only($c[$name][1]);
+    }
+    // The shop's MDL rate (or the primary currency's) is missing, zero or not a number, the order total is not a
+    // number, or the buyer chose another currency: no payment is created, the buyer sees that the currency is not
+    // supported, and the log names the order and the reason without any amount.
+    $reasons = array('p_other_buyer_currency_no_payment' => 'the order is not in MDL', 'p_total_not_a_number_no_payment' => 'the order total is not a number');
     $unusable = array(
+        'p_no_primary_currency_no_payment' => array('currencies' => array('MDL' => 0.05)),
+        'p_total_not_a_number_no_payment' => array('total' => '12.34x'),
         'p_no_mdl_rate_no_payment' => array('currencies' => array('EUR' => 1)),
         'p_zero_mdl_rate_no_payment' => array('currencies' => array('EUR' => 1, 'MDL' => 0)),
         'p_invalid_mdl_rate_no_payment' => array('currencies' => array('EUR' => 1, 'MDL' => 'abc')),
@@ -1287,7 +1441,8 @@ function h_pay_cases()
     foreach ($unusable as $name => $changes) {
         $s = h_amount_in_mdl_state($base, $changes + array('total' => '12.34')); $s['create'] = 'ok';
         $c[$name] = array($s, array('pending', 0, array('shown' => 'error_currency_not_supported', 'recorded' => false, 'no_changes' => true,
-            'log' => 'Payment for order ID 5 not created', 'nowhere' => '12.34')));
+            'log' => 'Payment for order ID 5 not started: the order has no usable MDL amount (currency code or exchange rate): '
+                . (isset($reasons[$name]) ? $reasons[$name] : 'the shop has no usable MDL exchange rate'), 'nowhere' => '12.34', 'created' => array())));
     }
     foreach (array_merge(array_keys($unusable), array('p_amount_converted_to_mdl', 'p_amount_converted_rounded_up', 'p_amount_converted_rounded_down',
         'p_amount_unchanged_when_mdl_is_primary')) as $name) {
