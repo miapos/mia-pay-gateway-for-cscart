@@ -53,6 +53,14 @@ INSERT INTO ?:language_values (lang_code, name, value) VALUES
     ('ro', 'mia_pos.base_url_description', 'Introduceți URL-ul de bază al API pentru integrarea MIA POS. Implicit: https://ecomm.mia-pos.md'),
     ('ru', 'mia_pos.base_url_description', 'Введите базовый URL API для интеграции MIA POS. По умолчанию: https://ecomm.mia-pos.md'),
 
+    ('en', 'mia_pos.error_base_url_https', 'The API address and the secret key were not saved: the address must start with https://.'),
+    ('ro', 'mia_pos.error_base_url_https', 'Adresa API și cheia secretă nu au fost salvate: adresa trebuie să înceapă cu https://.'),
+    ('ru', 'mia_pos.error_base_url_https', 'Адрес API и секретный ключ не сохранены: адрес должен начинаться с https://.'),
+
+    ('en', 'mia_pos.error_secret_key_address', 'The API address was not changed: enter the secret key for the new address together with it.'),
+    ('ro', 'mia_pos.error_secret_key_address', 'Adresa API nu a fost schimbată: introduceți împreună cu ea cheia secretă pentru noua adresă.'),
+    ('ru', 'mia_pos.error_secret_key_address', 'Адрес API не изменён: введите вместе с новым адресом секретный ключ для него.'),
+
     ('en', 'mia_pos.payment_type', 'Payment Type'),
     ('ro', 'mia_pos.payment_type', 'Tip de plată'),
     ('ru', 'mia_pos.payment_type', 'Тип оплаты'),
