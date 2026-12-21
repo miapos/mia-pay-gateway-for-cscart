@@ -313,6 +313,9 @@ function h_saved_token(array $state, $i)
  * after that many. CS-Cart: 'created', the amounts saved for the payments when they were started, payment id =>
  * [amount in MDL, order total, order (5)] or the text saved; 'created_fails': read or write, the shop's storage
  * fails for these amounts; 'mdl_decimals': the decimals of the shop's MDL currency.
+ * 'terminal': the Terminal ID in the settings, instead of H_T_VIC. 'refusal_logged_ago': seconds since the callback
+ * of another terminal was last logged; 'refusal_fails' (CS-Cart): read or write, the shop's storage fails for that
+ * time. 'started_meanwhile': the payment another request starts for the order while this one waits for the order lock.
  * Expectation: (code, status, api calls, optional note substring, optional stored id, optional no status change,
  * optional extras, see h_extras_ok()); per plugin where they differ, null for a plugin the case does not apply to.
  */
@@ -681,11 +684,10 @@ function h_cases()
     $c['api_failed_logged_debug_off'] = array($s, $vic, null, array(200, 'pending', array(H_P_VIC), null, null, true,
         array('no_note' => true, 'log' => 'as FAILED', 'errlog' => 'as FAILED')));
     // A field MIA POS does not sign (it may have added one): logged with debug off, the field name is not.
-    // CS-Cart writes it to the PHP error log: the request is not authenticated, so no row in the shop's
-    // database log.
+    // The request is not authenticated, so the same line is logged once in ten minutes only.
     $r = $vic; $r['HARNESS_MARK_FIELD'] = 'HARNESS_MARK_VALUE'; $s = $base; $s['debug'] = false;
     $c['unsigned_field_logged_debug_off'] = array($s, $r, null, array(
-        'cscart' => array(400, 'pending', array(), null, null, false, array('errlog' => 'not signed by MIA POS', 'no_log' => array('not signed by MIA POS', 'HARNESS_MARK'))),
+        'cscart' => array(400, 'pending', array(), null, null, false, array('log' => 'not signed by MIA POS', 'errlog' => 'not signed by MIA POS', 'nowhere' => 'HARNESS_MARK')),
         'opencart' => array(400, 'pending', array(), null, null, false, array('log' => 'not signed by MIA POS', 'no_log' => 'HARNESS_MARK')),
     ));
     // 5. A failed public key fetch is not repeated for 60 s, so a flood without a cached key does not become a
@@ -820,6 +822,59 @@ function h_cases()
         'opencart' => array(400, 'pending', array(), 'received but not applied (payment not started for this order)', null, true),
         'cscart' => array(200, 'pending', array(H_P_UNK)),
     ));
+    // The order number of a callback is made of digits only, as the module sends it. A signed callback with any
+    // other order number is for no order of the shop: no order is read or changed, the API is not asked, and the
+    // log has a line whatever the debug setting.
+    foreach (array('letters' => '5abc', 'space' => ' 5', 'line_break' => "5\n", 'decimal_point' => '5.0') as $kind => $number) {
+        $s = $base; $s['debug'] = false;
+        $line = 'the order number is not made of digits only';
+        $c['order_number_with_' . $kind . '_refused'] = array($s, h_result(H_P_VIC, 'SUCCESS', 150.75, H_T_VIC, $number), null,
+            array(404, 'pending', array(), null, null, true, array('no_note' => true, 'new_rows' => 0, 'locks' => 0, 'log' => $line, 'errlog' => $line)));
+    }
+    // A callback whose terminal is not the Terminal ID of the settings (the shop changed it, for one), or that has
+    // none, gets a line in the log whatever the debug setting, without any value of the callback or of the settings.
+    // The answer is the one of every refusal before the signature (h_presignature_cases()).
+    $refusal = h_other_terminal_refusals();
+    $withoutTerminal = $vic; unset($withoutTerminal['terminalId']);
+    foreach (array('callback_of_other_terminal_logged_debug_off' => $vic, 'callback_without_terminal_logged_debug_off' => $withoutTerminal) as $name => $result) {
+        $s = $base; $s['debug'] = false; $s['terminal'] = 'THARNESS_NEW';
+        $e = array();
+        foreach ($refusal as $plugin => $line) {
+            $e[$plugin] = array(400, 'pending', array(), null, null, true, array('no_note' => true, 'log' => $line, 'errlog' => $line,
+                'refusal_kept' => true, 'nowhere' => array(H_T_VIC, 'THARNESS_NEW', H_P_VIC)));
+        }
+        $c[$name] = array($s, $result, null, $e);
+    }
+    // With debug off, the same refusal leaves one line in ten minutes: these callbacks are not signed.
+    foreach (array('a_moment_ago_not_repeated' => 10, 'long_ago_repeated' => 700) as $kind => $seconds) {
+        $s = $base; $s['debug'] = false; $s['terminal'] = 'THARNESS_NEW'; $s['refusal_logged_ago'] = $seconds;
+        $e = array();
+        foreach ($refusal as $plugin => $line) {
+            $e[$plugin] = array(400, 'pending', array(), null, null, true, array('no_note' => true)
+                + ($seconds < 600 ? array('nowhere' => $line) : array('log' => $line, 'errlog' => $line, 'refusal_kept' => true)));
+        }
+        $c['callback_of_other_terminal_logged_' . $kind] = array($s, $vic, null, $e);
+    }
+    // CS-Cart: the shop's storage cannot say when, or cannot keep the time: the line is logged, the answer is the same.
+    foreach (array('read', 'write') as $operation) {
+        $s = $base; $s['debug'] = false; $s['terminal'] = 'THARNESS_NEW'; $s['refusal_fails'] = $operation;
+        $c['callback_of_other_terminal_logged_storage_' . $operation . '_fails'] = array($s, $vic, null, h_cscart_only(
+            array(400, 'pending', array(), null, null, true, array('log' => $refusal['cscart'], 'errlog' => $refusal['cscart']))));
+    }
+    // The order's current payment is read again under the order lock, with the order. The buyer started a new
+    // payment while a callback for the one before it, which did not succeed, waited for the lock: the order waits
+    // for the new payment, so nothing changes and the customer gets no mail. The same payment saved again is still
+    // the current one. A successful payment pays the order, current or not.
+    $s = $base; $s['started_meanwhile'] = H_P_NEW;
+    $c['expired_callback_new_payment_started_meanwhile'] = array($s, $exp, null, array(200, 'pending', array(), null, null, true,
+        array('new_rows' => 0, 'locks' => 1, 'released' => true, 'log' => 'is no longer the current payment of order ID 5')));
+    $c['success_callback_new_payment_started_meanwhile'] = array($s, $vic, null,
+        array(200, 'paid', array(H_P_VIC), null, null, false, array('marker' => H_P_VIC)));
+    $s = $base; $s['started_meanwhile'] = H_P_VIC;
+    $c['expired_callback_same_payment_saved_meanwhile'] = array($s, $exp, null, array(200, 'failed', array()));
+    $s = $base; $s['payments'] = array(H_P_HEX); $s['started_meanwhile'] = strtoupper(H_P_HEX);
+    $c['expired_callback_same_payment_saved_in_other_case'] = array($s, h_result(H_P_HEX, 'EXPIRED', 150.75, H_T_VIC, 5), null,
+        h_cscart_only(array(200, 'failed', array())));
     // CS-Cart: paying empties the cart of a registered buyer only, read by that buyer.
     $s = $base; $s['guest'] = true;
     $c['guest_order_paid_no_cart_read'] = array($s, $vic, null, array(200, 'paid', array(H_P_VIC), null, null, false, array('cart_users' => array())));
@@ -971,7 +1026,19 @@ function h_redirect_cases()
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'EXPIRED', 150.75, H_T_VIC, 5)); $s['status'] = 'paid';
     $c['r_api_expired_order_paid'] = array($s, array('paid', array(), 'success', null));
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'EXPIRED', 150.75, H_T_VIC, 5)); $s['status'] = 'cancelled';
-    $c['r_api_expired_order_cancelled'] = array($s, array('cancelled', array(), 'checkout', 'error_payment_verification'));
+    $c['r_api_expired_order_cancelled'] = array($s, array('cancelled', array(), 'checkout', 'text_order_processed', true));
+    // The buyer opens the link of an order the shop has processed further (shipped, cancelled): a neutral text, not
+    // the verification error. The order is not changed and the API is not asked.
+    foreach (array('shipped', 'cancelled') as $status) {
+        foreach (array('success', 'fail') as $url) {
+            $s = $base; $s['status'] = $status; $s['url'] = $url;
+            $c['r_' . $url . '_url_order_already_' . $status] = array($s,
+                array($status, array(), 'checkout', 'text_order_processed', true, array('new_rows' => 0, 'locks' => 0)));
+        }
+    }
+    // CS-Cart: an order still without a status of its own (incomplete) is not processed: the verification error.
+    $s = $base; $s['status'] = 'new';
+    $c['r_order_still_new_not_processed'] = array($s, h_cscart_only(array('new', array(), 'checkout', 'error_payment_verification', true)));
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'PENDING', 150.75, H_T_VIC, 5));
     $c['r_api_pending'] = array($s, h_unconfirmed_success_answer(H_P_VIC, 'PENDING'));
     $s['url'] = 'fail';
@@ -1047,7 +1114,7 @@ function h_redirect_cases()
     $s = $base; $s['lock'] = 'busy'; $s['lang_missing'] = true;
     $c['r_lock_busy_message_before_reinstall'] = array($s, array(
         'opencart' => array('pending', array(H_P_VIC), 'checkout', 'text_payment_processing'),
-        'cscart' => array('pending', array(H_P_VIC), 'checkout', 'Your payment is being processed. The order status will be updated shortly.'),
+        'cscart' => array('pending', array(H_P_VIC), 'checkout', 'Your payment is being processed. Please do not pay again. The order status will be updated shortly.'),
     ));
     // A reload of the fail page: no second history entry, no second mail.
     $s = $base; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'EXPIRED', 150.75, H_T_VIC, 5)); $s['status'] = 'failed'; $s['url'] = 'fail';
@@ -1055,6 +1122,12 @@ function h_redirect_cases()
         'opencart' => array('failed', array(H_P_VIC), 'failure', 'error_payment_failed', true, array('new_rows' => 0)),
         'cscart' => array('failed', array(H_P_VIC), 'checkout', 'payment_failed', true),
     ));
+    // The buyer is back on the fail page of a payment that did not succeed, and a new payment of the order was
+    // started (in another tab) while the return waited for the order lock: the order waits for the new payment, so it
+    // is not changed, the customer gets no mail, and the buyer goes back to the checkout without an error.
+    $s = $base; $s['url'] = 'fail'; $s['api'] = array(H_P_VIC => h_api(H_P_VIC, 'EXPIRED', 150.75, H_T_VIC, 5)); $s['started_meanwhile'] = H_P_NEW;
+    $c['r_fail_url_new_payment_started_meanwhile'] = array($s, array('pending', array(H_P_VIC), 'checkout', null, true,
+        array('new_rows' => 0, 'locks' => 1, 'released' => true, 'log' => 'is no longer the current payment of order ID 5')));
     // The order was marked paid meanwhile with no MIA POS payment recorded: a note, the neutral page.
     $s = $base; $s['lock'] = 'concurrent_paid';
     $c['r_concurrent_request_paid_it'] = array($s, array('paid', array(H_P_VIC), 'checkout', 'text_payment_processing', true,
@@ -1156,7 +1229,7 @@ function h_redirect_cases()
         $s = $base; $s['db_error'] = $kind; $s['debug'] = false;
         $x = array('no_text' => 'HARNESS', 'released' => true, 'marker' => '');
         $c['r_database_' . $kind . '_redirect_with_notice'] = array($s, array(
-            'cscart' => array('pending', array(H_P_VIC), 'checkout', 'Your payment is being processed. The order status will be updated shortly.', true, $x + array(
+            'cscart' => array('pending', array(H_P_VIC), 'checkout', 'Your payment is being processed. Please do not pay again. The order status will be updated shortly.', true, $x + array(
                 'redirect_url' => 'checkout.checkout', 'php_errlog' => 'the return for order ID 5 failed, order left to the callback: HARNESS_SQL_DETAIL')),
             'opencart' => array('pending', array(H_P_VIC), 'checkout', 'text_payment_processing', true, $x + array(
                 'redirect_url' => 'checkout/checkout', 'new_rows' => 0, 'log' => 'the return for order ID 5 failed, order left to the callback: Error: HARNESS_SQL_DETAIL')),
@@ -1169,7 +1242,7 @@ function h_redirect_cases()
     $s = $base; $s['db_error'] = 'down_at_token'; $s['debug'] = true;
     $x = array('no_text' => 'HARNESS', 'locks' => 0);
     $c['r_database_down_at_token_debug_on'] = array($s, array(
-        'cscart' => array('pending', array(), 'checkout', 'Your payment is being processed. The order status will be updated shortly.', true, $x + array(
+        'cscart' => array('pending', array(), 'checkout', 'Your payment is being processed. Please do not pay again. The order status will be updated shortly.', true, $x + array(
             'redirect_url' => 'checkout.checkout', 'php_errlog' => 'could not be checked: HARNESS_SQL_DETAIL')),
         'opencart' => array('pending', array(), 'checkout', 'text_payment_processing', true, $x + array(
             'redirect_url' => 'checkout/checkout', 'log' => 'could not be checked: Error: HARNESS_SQL_DETAIL')),
@@ -1254,7 +1327,9 @@ function h_redirect_expect($name, $plugin)
 /**
  * Payment start for order 5 (CS-Cart processPaymentRequest, OpenCart pay()). 'create': throw (default) | ok |
  * error_with_details (the API error text holds a URL and a marker) | error_echoing_urls (the API error text
- * holds the success and fail URLs of the request). 'order': the order the payment starts for, instead of 5.
+ * holds the success and fail URLs of the request) | in_progress (MIA POS is still processing an earlier request
+ * for the order: HTTP 409, error code 6) | other_conflict (HTTP 409, another error code) | other_status_code_6
+ * (HTTP 400, error code 6). 'order': the order the payment starts for, instead of 5.
  * 'secret': the shop's secret key, instead of H_SECRET. 'one_token': as in h_redirect_cases(). Expectation:
  * (status, createPayment calls, optional extras, see h_extras_ok()); per plugin where they differ, null for a
  * plugin the case does not apply to.
@@ -1282,7 +1357,40 @@ function h_pay_cases()
     $c['p_repay_races_callback_order_stays_paid'] = array($s, array('paid', 1, array('recorded' => false, 'no_changes' => true)));
     // The buyer is asked to try again; the order lock is not waited for a second time.
     $s = $base; $s['create'] = 'ok'; $s['lock'] = 'busy';
-    $c['p_repay_order_busy_payment_not_saved'] = array($s, array('pending', 1, array('recorded' => false, 'no_changes' => true, 'shown' => 'error_order_busy', 'locks' => 1)));
+    // On the checkout page, which shows the message. CS-Cart: a notice without "Payment failed", not an error.
+    $x = array('recorded' => false, 'no_changes' => true, 'shown' => 'error_order_busy');
+    $checkout = array('opencart' => array('redirect_url' => 'checkout/checkout'),
+        'cscart' => array('redirect_url' => 'checkout.checkout', 'notice' => true, 'no_text' => 'payment_failed_note', 'no_log' => 'Payment error'));
+    $busy = 'Payment for order ID 5 not started: another request is updating the order';
+    $c['p_repay_order_busy_payment_not_saved'] = array($s, array(
+        'opencart' => array('pending', 1, $x + $checkout['opencart'] + array('locks' => 1)),
+        'cscart' => array('pending', 1, $x + $checkout['cscart'] + array('locks' => 1, 'log' => $busy)),
+    ));
+    // "Pay" is pressed again while MIA POS still processes the first request: the buyer is asked to try again in a
+    // minute, the order history gets no failed attempt, the log a line whatever the debug setting. Only that
+    // answer: any other error is a payment that could not be created.
+    foreach (array('in_progress' => '', 'in_progress_number' => '_code_as_number') as $mode => $kind) {
+        $s = $base; $s['create'] = $mode; $s['debug'] = false;
+        $line = 'Payment for order ID 5 not started: MIA POS is still processing an earlier request';
+        $e = array();
+        foreach ($checkout as $plugin => $page) {
+            $e[$plugin] = array('pending', 1, $x + $page + array('new_rows' => 0, 'locks' => 0, 'log' => $line, 'errlog' => $line));
+        }
+        $c['p_request_in_progress' . $kind . '_try_again'] = array($s, $e);
+    }
+    // CS-Cart: the same when the shop's log fails after its first entry: the line is in the PHP error log.
+    foreach (array('request_in_progress' => array('create' => 'in_progress'), 'repay_order_busy' => array('create' => 'ok', 'lock' => 'busy')) as $kind => $change) {
+        $c['p_' . $kind . '_log_fails_try_again'] = array($change + array('debug' => false, 'log_fails' => 1) + $base, h_cscart_only(array('pending', 1,
+            $x + $checkout['cscart'] + array('php_errlog' => $kind === 'repay_order_busy' ? 'a log entry could not be written' : 'MIA POS is still processing an earlier request'))));
+    }
+    foreach (array('other_conflict', 'other_status_code_6', 'conflict_without_code', 'conflict_not_json') as $mode) {
+        $s = $base; $s['create'] = $mode; $s['debug'] = false;
+        $x = array('recorded' => false, 'no_changes' => true, 'new_rows' => 1, 'shown' => 'error_invalid_response', 'log' => 'could not be created: HTTP Error: 4');
+        $c['p_' . $mode . '_payment_not_created'] = array($s, array(
+            'opencart' => array('pending', 1, $x + array('redirect_url' => 'checkout/failure')),
+            'cscart' => array('pending', 1, $x + array('redirect_url' => 'checkout.checkout')),
+        ));
+    }
     // 3. The API error text (URL, cURL error) reaches the log only, not the buyer or the order history.
     $s = $base; $s['create'] = 'error_with_details'; $s['debug'] = false;
     $c['p_api_error_text_not_shown'] = array($s, array('pending', 1, array('recorded' => false, 'no_text' => 'HARNESS_API_DETAIL', 'log' => 'HARNESS_API_DETAIL')));
@@ -1555,8 +1663,19 @@ function h_presignature_cases()
         'log_of_long_body_with_control_chars', 'missing_currency_signed', 'empty_currency_signed', 'null_amount_signed',
         'key_young_not_refetched', 'bad_signature_refetches_once', 'bad_signature_young_key_no_fetch',
         'unverified_value_not_logged', 'unsigned_field_name_not_logged', 'invalid_json_refused', 'bad_structure_refused',
-        'signature_with_junk_character',
+        'signature_with_junk_character', 'callback_of_other_terminal_logged_debug_off', 'callback_without_terminal_logged_debug_off',
+        'callback_of_other_terminal_logged_a_moment_ago_not_repeated', 'callback_of_other_terminal_logged_long_ago_repeated',
+        'callback_of_other_terminal_logged_storage_read_fails', 'callback_of_other_terminal_logged_storage_write_fails',
     ));
+}
+
+/** The log line of a callback refused because of its terminal, by module. */
+function h_other_terminal_refusals()
+{
+    return array(
+        'opencart' => 'the terminal of the payment is not the Terminal ID in the module settings',
+        'cscart' => 'the terminal of the payment is not the Terminal ID of any MIA POS payment method',
+    );
 }
 
 /**

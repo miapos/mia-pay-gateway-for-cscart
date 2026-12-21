@@ -33,6 +33,10 @@ INSERT INTO ?:language_values (lang_code, name, value) VALUES
     ('ro', 'mia_pos.secret_key_description', 'Cheia secretă pentru autentificarea API.'),
     ('ru', 'mia_pos.secret_key_description', 'Секретный ключ для аутентификации API.'),
 
+    ('en', 'mia_pos.secret_key_saved', 'The saved key is not shown. Leave the field empty to keep it.'),
+    ('ro', 'mia_pos.secret_key_saved', 'Cheia salvată nu se afișează. Lăsați câmpul gol pentru a o păstra.'),
+    ('ru', 'mia_pos.secret_key_saved', 'Сохранённый ключ не показывается. Оставьте поле пустым, чтобы не менять его.'),
+
     ('en', 'mia_pos.terminal_id', 'Terminal ID'),
     ('ro', 'mia_pos.terminal_id', 'ID Terminal'),
     ('ru', 'mia_pos.terminal_id', 'ID Терминала'),
@@ -185,9 +189,13 @@ INSERT INTO ?:language_values (lang_code, name, value) VALUES
     ('ro', 'mia_pos.error_payment_verification', 'Verificarea plății a eșuat. Vă rugăm să contactați suportul.'),
     ('ru', 'mia_pos.error_payment_verification', 'Проверка платежа не удалась. Пожалуйста, свяжитесь с поддержкой.'),
 
-    ('en', 'mia_pos.text_payment_processing', 'Your payment is being processed. The order status will be updated shortly.'),
-    ('ro', 'mia_pos.text_payment_processing', 'Plata dvs. este în curs de procesare. Statusul comenzii va fi actualizat în curând.'),
-    ('ru', 'mia_pos.text_payment_processing', 'Ваш платёж обрабатывается. Статус заказа скоро обновится.'),
+    ('en', 'mia_pos.text_payment_processing', 'Your payment is being processed. Please do not pay again. The order status will be updated shortly.'),
+    ('ro', 'mia_pos.text_payment_processing', 'Plata dvs. este în curs de procesare. Vă rugăm să nu plătiți din nou. Statusul comenzii va fi actualizat în curând.'),
+    ('ru', 'mia_pos.text_payment_processing', 'Ваш платёж обрабатывается. Пожалуйста, не платите повторно. Статус заказа скоро обновится.'),
+
+    ('en', 'mia_pos.text_order_processed', 'This order has already been processed. To learn its status, see your order history or contact the store.'),
+    ('ro', 'mia_pos.text_order_processed', 'Această comandă a fost deja procesată. Pentru a afla statusul ei, consultați istoricul comenzilor sau contactați magazinul.'),
+    ('ru', 'mia_pos.text_order_processed', 'Этот заказ уже обработан. Узнать его статус можно в истории заказов или у магазина.'),
 
     ('en', 'mia_pos.error_order_busy', 'The order is being updated right now. Please try again in a minute.'),
     ('ro', 'mia_pos.error_order_busy', 'Comanda este actualizată chiar acum. Vă rugăm să încercați din nou peste un minut.'),

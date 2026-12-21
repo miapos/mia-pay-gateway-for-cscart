@@ -1,7 +1,7 @@
 <?php
 // The module's bundled HTTP clients against fake_server.php on 127.0.0.1:8099 (started by run.sh):
-// the payment id goes into the URL path encoded, and a request to a server that answers after 12 s ends
-// after about 10 s (connect timeout 5 s, total 10 s). Usage: php net_test.php <directory of the bundled SDK>
+// the payment id goes into the URL path encoded, an error answer is thrown with its HTTP status as the code, and
+// a request to a server that answers after 12 s ends after about 10 s (connect timeout 5 s, total 10 s). Usage: php net_test.php <directory of the bundled SDK>
 $dir = $argv[1];
 require $dir . '/MiaPosApiClient.php';
 require $dir . '/MiaPosAuthClient.php';
@@ -28,6 +28,17 @@ $lines = file($log, FILE_IGNORE_NEW_LINES);
 $got = $lines ? end($lines) : '(no request)';
 $want = '/ecomm/api/v1/payment/' . rawurlencode($id);
 h_net_report($got === $want, "payment id encoded in the URL: requested $got (want $want)");
+
+// An error answer: the exception carries the HTTP status as its code and the answer in its text.
+$thrown = null;
+try {
+    $api = new MiaPosApiClient($base . '/in-progress');
+    $api->createPayment('synthetic-token', array('orderId' => '5'));
+} catch (Exception $e) {
+    $thrown = $e;
+}
+h_net_report($thrown !== null && $thrown->getCode() === 409 && $thrown->getMessage() === 'HTTP Error: 409, Response: {"errorCode":"6","errorMessage":"synthetic"}',
+    'HTTP 409: exception code ' . ($thrown ? $thrown->getCode() . ', ' . $thrown->getMessage() : '(none thrown)'));
 
 $clients = array(
     'api' => function () use ($base) { $c = new MiaPosApiClient($base . '/slow'); $c->getPaymentStatus('synthetic-token', 'p1'); },

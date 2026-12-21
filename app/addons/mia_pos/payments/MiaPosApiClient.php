@@ -73,7 +73,7 @@ class MiaPosApiClient
         curl_close($ch);
 
         if ($statusCode >= 400) {
-            throw new Exception("HTTP Error: $statusCode, Response: $response");
+            throw new Exception("HTTP Error: $statusCode, Response: $response", $statusCode);
         }
 
         $decodedResponse = json_decode($response, true);

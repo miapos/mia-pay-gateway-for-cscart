@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs the module's tests: the callback, buyer's return and payment start scenarios, the sign string check,
-# the check against the test data of the MIA POS signature guide and the uninstall function (CS-Cart), and the HTTP client checks against a local fake API (127.0.0.1:8099). Test RSA keys are generated for the
-# run and removed after it. Usage: sh tests/run.sh [module tree, default: this checkout]
+# the check against the test data of the MIA POS signature guide, the settings, the texts and the uninstall
+# function (CS-Cart), and the HTTP client checks against a local fake API (127.0.0.1:8099). Test RSA keys are
+# generated for the run and removed after it. Usage: sh tests/run.sh [module tree, default: this checkout]
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 tree=${1:-$(dirname "$here")}
@@ -32,6 +33,8 @@ php "$here/run_plugin.php" "$plugin" "$tree" || rc=1
 php "$here/sign_test.php" "$plugin" "$tree" || rc=1
 if [ "$plugin" = cscart ]; then
   php "$here/contract_test.php" "$plugin" "$tree" || rc=1
+  php "$here/cscart_admin_test.php" "$tree" || rc=1
+  php "$here/cscart_texts_test.php" "$tree" || rc=1
   php "$here/uninstall_test.php" "$tree" || rc=1
 fi
 php -S 127.0.0.1:8099 "$here/fake_server.php" >/dev/null 2>&1 &

@@ -32,6 +32,8 @@ $STATUS = array('pending' => 'O', 'paid' => 'P', 'failed' => 'F', 'cancelled' =>
 $keyStorage = 'mia_pos_public_key_' . md5('https://ecomm.invalid');
 // The shop's storage keeps the amount of each payment under this prefix and the payment id.
 define('H_CREATED_KEY', 'mia_pos_payment_');
+// And the time a refused callback was last logged, under this prefix and the hash of the reason.
+define('H_REFUSAL_KEY', 'mia_pos_refusal_');
 $details = isset($state['notes']) ? implode("\n", $state['notes']) : '';
 $method = isset($state['method']) ? 8 : 7;
 $GLOBALS['H'] = array(
@@ -78,6 +80,8 @@ $GLOBALS['H'] = array(
     'storage_read' => array(),
     'created_held' => array(),
     'created_fails' => isset($state['created_fails']) ? $state['created_fails'] : null,
+    'refusal_fails' => isset($state['refusal_fails']) ? $state['refusal_fails'] : null,
+    'started_meanwhile' => isset($state['started_meanwhile']) ? $state['started_meanwhile'] : null,
     'storage' => isset($state['key_cache']) ? array($keyStorage => json_encode(h_cache_entry($state['key_cache']))) : array(),
     'concurrent_payer' => isset($state['concurrent_payer']) ? $state['concurrent_payer'] : null,
     'note_lock_busy' => !empty($state['note_lock_busy']),
@@ -121,6 +125,10 @@ if ($isContract) {
 }
 if (isset($state['key_failed_ago'])) {
     $GLOBALS['H']['storage'][$keyStorage . '_failed_at'] = (string)(time() - $state['key_failed_ago']);
+}
+if (isset($state['refusal_logged_ago'])) {
+    $refusals = h_other_terminal_refusals();
+    $GLOBALS['H']['storage'][H_REFUSAL_KEY . md5($refusals['cscart'])] = (string)(time() - $state['refusal_logged_ago']);
 }
 // The PHP error log, read back by h_finish(): CS-Cart writes errors there whatever its log settings.
 $GLOBALS['H_ERRLOG'] = tempnam(sys_get_temp_dir(), 'herr');
@@ -277,6 +285,11 @@ function db_get_field($sql)
             // The staff cancelled the order while this request waited for the lock.
             $GLOBALS['H']['status'] = 'I';
         }
+        if ($locked && $GLOBALS['H']['started_meanwhile'] !== null) {
+            // Another request started a payment for the order while this one waited for the lock.
+            $GLOBALS['H']['payments'][] = $GLOBALS['H']['started_meanwhile'];
+            $GLOBALS['H']['started_meanwhile'] = null;
+        }
         if ($paidMeanwhile) {
             // Another request completed the order while this one waited for the lock, recording its payment
             // as the paying one when it was a MIA POS payment.
@@ -364,7 +377,7 @@ function fn_get_storage_data($key)
 {
     h_outage();
     $H = &$GLOBALS['H'];
-    if ($H['created_fails'] === 'read' && strpos($key, H_CREATED_KEY) === 0) {
+    if (($H['created_fails'] === 'read' && strpos($key, H_CREATED_KEY) === 0) || ($H['refusal_fails'] === 'read' && strpos($key, H_REFUSAL_KEY) === 0)) {
         throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', 'HARNESS_SQL_DETAIL Too many connections', 1040));
     }
     if (!array_key_exists($key, $H['storage_read'])) {
@@ -383,6 +396,9 @@ function fn_set_storage_data($key, $data = '')
         }
         $H['created_held'][] = $H['held'];
     }
+    if ($H['refusal_fails'] === 'write' && strpos($key, H_REFUSAL_KEY) === 0) {
+        throw new \Tygh\Exceptions\DatabaseException(h_db_error_text('cscart', "HARNESS_SQL_DETAIL Table 'hx_storage_data' is full", 1114));
+    }
     $H['storage'][$key] = $H['storage_read'][$key] = $data;
 }
 
@@ -398,6 +414,13 @@ function h_created($storage)
         }
     }
     return $created;
+}
+
+function h_refusal_age($storage)
+{
+    $refusals = h_other_terminal_refusals();
+    $key = H_REFUSAL_KEY . md5($refusals['cscart']);
+    return isset($storage[$key]) ? time() - (int)$storage[$key] : null;
 }
 
 /**
@@ -468,7 +491,13 @@ function fn_get_order_paid_statuses() { return array('O', 'P', 'C', 'B', 'A'); }
 // An installed language value comes back marked; a value the shop does not have comes back as CS-Cart shows it.
 // CS-Cart reads the values from the database.
 function __($k, $p = array()) { h_outage(); if ($p) { $GLOBALS['H']['lang_params'][] = $p; } return !empty($GLOBALS['H_LANG_MISSING']) && strpos($k, 'mia_pos.') === 0 ? '_' . $k : 'L:' . $k; }
-function fn_set_notification($type, $title, $message) { $GLOBALS['H']['notify'][] = $message; $GLOBALS['H']['notify_types'][] = $type; }
+// The state: '' (CS-Cart takes a notice away after some seconds), K (it stays until the buyer closes it).
+function fn_set_notification($type, $title, $message, $state = '')
+{
+    $GLOBALS['H']['notify'][] = $message;
+    $GLOBALS['H']['notify_types'][] = $type;
+    $GLOBALS['H']['notify_states'][] = $state;
+}
 function fn_redirect($u) { $GLOBALS['H']['redirect'] = $u; }
 function fn_url($u, $a = '') { return $u; }
 
@@ -530,6 +559,7 @@ function h_finish()
         'staff_notes' => $H['details'],
         'customer_notes' => array(),
         'notify_types' => isset($H['notify_types']) ? $H['notify_types'] : array(),
+        'notify_states' => isset($H['notify_states']) ? $H['notify_states'] : array(),
         'cache' => $cacheKey,
         'errlog' => (string)@file_get_contents($GLOBALS['H_ERRLOG']),
         'key_failed' => isset($H['storage'][$GLOBALS['H_KEY_STORAGE'] . '_failed_at']),
@@ -543,6 +573,8 @@ function h_finish()
         'create_payloads' => $H['create_payloads'],
         'saved_tokens' => $H['saved_tokens'],
         'created' => h_created($H['storage']),
+        // Seconds since the last logged refusal of a callback of another terminal, as the storage keeps it.
+        'refusal_age' => h_refusal_age($H['storage']),
         'created_held' => $H['created_held'],
         'error' => $err && in_array($err['type'], array(E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR), true) ? $err['message'] : null,
     )));

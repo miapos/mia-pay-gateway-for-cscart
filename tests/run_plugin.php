@@ -84,7 +84,9 @@ function h_customer_notes_clean($r)
  * The checks an expectation adds (its extras), each optional: [ok, description of what failed].
  * key_calls, cache, key_failed: public key fetches, the key cached afterwards, a failed fetch recorded.
  * log / no_log: text a log line must hold / that no log line may hold (one text or a list each). nowhere:
- * text no log (the PHP error log too), nothing the buyer is shown and no order history entry may hold.
+ * text no log (the PHP error log too), nothing the buyer is shown and no order history entry may hold (one or a
+ * list). notice: the buyer's last message is a notice, not an error (CS-Cart). refusal_kept: the time of the
+ * logged refusal is kept in the shop's storage (CS-Cart).
  * errlog: text the PHP error log must hold (CS-Cart, written whatever its log settings). php_errlog: text the
  * PHP error log must hold, both modules (where a log entry goes when the shop's log fails).
  * log_line_break_mark: a value with a line break before this mark did not start an entry of its own in the file log (CS-Cart: the PHP error
@@ -99,8 +101,8 @@ function h_customer_notes_clean($r)
  * no order history entry; payment_amount, payment_currency: the amount and the currency of the first
  * createPayment request; return_token: the token the success and fail URLs of every createPayment request
  * carry, and the payment is saved with (a saved payment required when recorded is true); created: every amount
- * saved for a payment (CS-Cart), payment id => [amount, order total, order]. Checked for every case: an amount
- * is saved only while the order lock is held, no log, nothing the buyer is shown and no order history entry holds the
+ * saved for a payment (CS-Cart), payment id => [amount, order total, order]. Checked for every case: a notice stays
+ * until the buyer closes it (CS-Cart), an amount is saved only while the order lock is held, no log, nothing the buyer is shown and no order history entry holds the
  * statement of a database error (the buyer's e-mail and the token in it) or the buyer's e-mail from a mail error.
  */
 function h_extras_ok($r, $x, $plugin)
@@ -182,8 +184,21 @@ function h_extras_ok($r, $x, $plugin)
         $bad[] = 'buyer sent to ' . var_export($r['redirect_url'], true);
     }
     $everything = $logs . $r['errlog'] . $shown . $staff . json_encode($r['customer_notes']);
-    if (isset($x['nowhere']) && strpos($everything, $x['nowhere']) !== false) {
-        $bad[] = 'a log, the buyer or the order history gets ' . $x['nowhere'];
+    foreach (isset($x['nowhere']) ? (array)$x['nowhere'] : array() as $text) {
+        if (strpos($everything, $text) !== false) {
+            $bad[] = 'a log, the buyer or the order history gets ' . $text;
+        }
+    }
+    if (!empty($x['refusal_kept']) && $plugin === 'cscart' && ($r['refusal_age'] === null || $r['refusal_age'] > 60)) {
+        $bad[] = 'the time of the refusal is not kept: ' . json_encode($r['refusal_age']);
+    }
+    if (!empty($x['notice']) && $plugin === 'cscart' && end($r['notify_types']) !== 'N') {
+        $bad[] = 'the message is not a notice: ' . json_encode($r['notify_types']);
+    }
+    foreach (isset($r['notify_states']) ? $r['notify_states'] : array() as $i => $state) {
+        if ($r['notify_types'][$i] === 'N' && $state !== 'K') {
+            $bad[] = 'the notice does not stay until it is closed';
+        }
     }
     if (isset($x['return_token'])) {
         $urlTokens = array();

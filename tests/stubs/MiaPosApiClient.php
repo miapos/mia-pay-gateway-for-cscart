@@ -34,6 +34,14 @@ class MiaPosApiClient
             // What an API error looks like: the URL and the transport error or the API answer.
             throw new Exception('cURL error: HARNESS_API_DETAIL while calling https://ecomm.invalid/ecomm/api/v1/pay');
         }
+        // What the bundled client throws for an error answer: the HTTP status is the code of the exception.
+        $refusals = array('in_progress' => array(409, '6'), 'in_progress_number' => array(409, 6), 'other_conflict' => array(409, '5'),
+            'other_status_code_6' => array(400, '6'), 'conflict_without_code' => array(409, null), 'conflict_not_json' => array(409, false));
+        if (isset($refusals[$mode])) {
+            list($status, $errorCode) = $refusals[$mode];
+            $answer = $errorCode === false ? '<html>conflict 6</html>' : json_encode(array('errorCode' => $errorCode, 'errorMessage' => 'HARNESS_API_ANSWER'));
+            throw new Exception("HTTP Error: $status, Response: $answer", $status);
+        }
         throw new Exception('createPayment is not available in the harness');
     }
 
